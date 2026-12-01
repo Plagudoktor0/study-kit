@@ -3,7 +3,7 @@
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from studykit import storage
+from studykit import storage, timeleft
 
 
 def escape_text(text: str) -> str:
@@ -35,15 +35,15 @@ def _all_day(day: str) -> tuple[str, str]:
 
 
 def _event(uid: str, stamp: str, day: str, summary: str, description: str = "") -> list[str]:
-    start, end = _all_day(day)
-    lines = [
-        "BEGIN:VEVENT",
-        f"UID:{uid}",
-        f"DTSTAMP:{stamp}",
-        f"DTSTART;VALUE=DATE:{start}",
-        f"DTEND;VALUE=DATE:{end}",
-        f"SUMMARY:{escape_text(summary)}",
-    ]
+    """An all-day event for a plain day, or an event at the exact time (computer's local time)."""
+    lines = ["BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{stamp}"]
+    if timeleft.has_time(day):
+        moment = timeleft.parse_due(day).strftime("%Y%m%dT%H%M%S")
+        lines += [f"DTSTART:{moment}", f"DTEND:{moment}"]
+    else:
+        start, end = _all_day(day)
+        lines += [f"DTSTART;VALUE=DATE:{start}", f"DTEND;VALUE=DATE:{end}"]
+    lines.append(f"SUMMARY:{escape_text(summary)}")
     if description:
         lines.append(f"DESCRIPTION:{escape_text(description)}")
     lines.append("END:VEVENT")
@@ -60,7 +60,7 @@ def build_calendar(
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//study-kit//EN", "CALSCALE:GREGORIAN"]
     count = 0
 
-    for item in sorted(data["deadlines"], key=lambda d: d["due"]):
+    for item in sorted(data["deadlines"], key=lambda d: timeleft.parse_due(d["due"])):
         if item["done"] and not include_done:
             continue
         subject = f" ({item['subject']})" if item["subject"] else ""

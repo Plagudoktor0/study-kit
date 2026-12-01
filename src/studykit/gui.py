@@ -1,6 +1,8 @@
 import sys
 import tkinter as tk
-from datetime import date
+import tkinter.font as tkfont
+import webbrowser
+from datetime import date, datetime
 from tkinter import filedialog, messagebox, ttk
 
 from tkcalendar import Calendar
@@ -11,9 +13,12 @@ from studykit import (
     deadlines,
     exams,
     ics,
+    moodle,
     notifier,
     reminders,
+    school_panel,
     subjects,
+    sync,
     theme,
     timeleft,
     widgets,
@@ -21,6 +26,23 @@ from studykit import (
 from studykit.pdf_panel import PdfPanel
 
 ALL_SUBJECTS = "All subjects"
+
+TYPE_SYMBOLS = {
+    "Assignment": "✎",
+    "Quiz": "✓",
+    "Video": "▶",
+    "Team selection": "◎",
+    "Survey": "☰",
+    "Live class": "●",
+    "Event": "◇",
+}
+
+
+def type_text(kind: str) -> str:
+    """'▶ Video' for the Type column. Deadlines you added yourself show 'Mine'."""
+    label = moodle.display_kind(kind) or "Mine"
+    symbol = TYPE_SYMBOLS.get(label, "•")
+    return f"{symbol} {label}"
 
 
 class DatePicker(ttk.Frame):
@@ -105,12 +127,23 @@ class AddDialog(tk.Toplevel):
         ).grid(row=1, column=1, **pad)
 
         ttk.Label(self, text="Due date").grid(row=2, column=0, sticky="w", **pad)
-        initial = date.fromisoformat(item["due"]) if item else None
-        self.due_picker = DatePicker(self, initial)
+        moment = timeleft.parse_due(item["due"]) if item else None
+        self.due_picker = DatePicker(self, moment.date() if moment else None)
         self.due_picker.grid(row=2, column=1, sticky="w", **pad)
 
+        ttk.Label(self, text="Time").grid(row=3, column=0, sticky="w", **pad)
+        if moment is None or not timeleft.has_time(item["due"]):
+            start_time = "23:59"
+        else:
+            start_time = moment.strftime("%H:%M:%S" if moment.second else "%H:%M")
+        self.time_var = tk.StringVar(value=start_time)
+        time_row = ttk.Frame(self)
+        time_row.grid(row=3, column=1, sticky="w", **pad)
+        ttk.Entry(time_row, textvariable=self.time_var, width=10).pack(side="left")
+        ttk.Label(time_row, text="  e.g. 14:30 or 14:30:15").pack(side="left")
+
         buttons = ttk.Frame(self)
-        buttons.grid(row=3, column=0, columnspan=2, pady=10)
+        buttons.grid(row=4, column=0, columnspan=2, pady=10)
         widgets.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(
             side="left", padx=5
         )
@@ -126,10 +159,21 @@ class AddDialog(tk.Toplevel):
             messagebox.showerror("Missing title", "Please enter a title.", parent=self)
             return
         subject = self.subject_var.get().strip()
+        time_text = self.time_var.get().strip()
+        try:
+            if time_text in ("", "23:59"):
+                due = self.due_picker.date  # a plain day: due at 23:59
+            else:
+                due = timeleft.parse_input(f"{self.due_picker.date.isoformat()} {time_text}")
+        except ValueError:
+            messagebox.showerror(
+                "Wrong time", "Write the time like 14:30 or 14:30:15.", parent=self
+            )
+            return
         if self.item:
-            deadlines.update_deadline(self.item["id"], title, subject, self.due_picker.date)
+            deadlines.update_deadline(self.item["id"], title, subject, due)
         else:
-            deadlines.add_deadline(title, subject, self.due_picker.date)
+            deadlines.add_deadline(title, subject, due)
         subjects.add_subject(subject)
         self.on_saved()
         self.destroy()
@@ -211,20 +255,27 @@ class App(tk.Tk):
         self.notebook.add(self.exams_tab, text="Exams")
         self.pdf_tab = PdfPanel(self.notebook)
         self.notebook.add(self.pdf_tab, text="PDF tools")
+        self.news_tab = ttk.Frame(self.notebook)
+        self.notebook.add(self.news_tab, text="Announcements")
 
         self.build_menu()
         self.build_deadlines_tab()
         self.build_exams_tab()
+        self.build_news_tab()
         self.build_footer()
         self.apply_theme_colors()
-        for tree in (self.tree, self.exam_tree):
+        for tree in (self.tree, self.exam_tree, self.news_tree):
             widgets.RowHover(tree)  # highlight the row under the mouse
 
         self.refresh()
         self.refresh_exams()
+        self.refresh_announcements()
         self.fit_window()
         self.after(2000, self.check_reminders)  # first reminder check shortly after start
         self.after(5000, self.poll_theme)  # follow the Windows theme
+        self.row_due = {}  # table row -> due text, for the live countdown
+        self.after(1000, self.tick_countdown)
+        self.autosync = school_panel.AutoSync(self, self.set_sync_status, self.after_sync)
 
     def fit_window(self):
         """Open big enough to show every button, centered, and never larger than the screen."""
@@ -268,6 +319,109 @@ class App(tk.Tk):
         file_menu.add_command(label="Import backup...", command=self.import_backup)
         file_menu.add_separator()
         file_menu.add_command(label="Export calendar (.ics)...", command=self.export_calendar)
+        file_menu.add_separator()
+        file_menu.add_command(label="School account...", command=self.open_school)
+        file_menu.add_command(label="Choose courses...", command=self.choose_courses)
+        file_menu.add_command(label="Sync with school now", command=self.sync_now)
+        file_menu.add_command(label="Open lectures folder", command=lambda: self.open_lectures(""))
+
+    # ---------- School site ----------
+
+    def open_school(self):
+        school_panel.SchoolDialog(self, on_login=self.choose_courses)
+
+    def choose_courses(self):
+        school_panel.CoursesDialog(self, on_saved=self.sync_now)
+
+    def open_lectures(self, subject: str):
+        """Open the folder with this subject's lecture files (or all of them)."""
+        try:
+            sync.open_folder(sync.course_folder(subject))
+        except OSError as error:
+            messagebox.showerror("Lectures", f"Could not open the folder: {error}", parent=self)
+
+    def row_menu(self, event, tree, kind):
+        """Right-click menu for a deadline or exam row."""
+        row = tree.identify_row(event.y)
+        if not row:
+            return
+        tree.selection_set(row)
+        values = tree.item(row, "values")
+        subject = values[3]
+        menu = tk.Menu(self, tearoff=False)
+        label = f"Open lectures: {subject}" if subject else "Open lectures folder"
+        menu.add_command(label=label, command=lambda: self.open_lectures(subject))
+        if kind == "deadline":
+            item = self.find_deadline(int(values[0]))
+            if item and item.get("url"):
+                kind = moodle.display_kind(item.get("kind", ""))
+                label = "Watch video" if kind == "Video" else f"Open {kind.lower() or 'item'}"
+                menu.add_command(
+                    label=f"{label} on school site", command=lambda: webbrowser.open(item["url"])
+                )
+            menu.add_separator()
+            menu.add_command(label="Edit...", command=lambda: self.edit_deadline(item))
+            if item and item["done"]:
+                menu.add_command(label="Restore", command=self.restore_selected)
+            else:
+                menu.add_command(label="Mark done", command=self.mark_selected_done)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def find_deadline(self, deadline_id: int):
+        for item in deadlines.list_deadlines(include_done=True):
+            if item["id"] == deadline_id:
+                return item
+        return None
+
+    def edit_deadline(self, item):
+        if item:
+            AddDialog(self, on_saved=self.refresh, item=item)
+
+    def lectures_for_selection(self):
+        selection = self.tree.selection()
+        subject = self.tree.item(selection[0], "values")[3] if selection else ""
+        self.open_lectures(subject)
+
+    def sync_now(self):
+        self.autosync.start()
+
+    def set_sync_status(self, text):
+        if text.endswith("some parts could not be read"):
+            text += " (click for details)"
+        self.sync_status.configure(text=text)
+
+    def show_sync_problems(self, event=None):
+        problems = sync.last_problems()
+        if not problems:
+            return
+        messagebox.showinfo(
+            "What the last sync could not read",
+            "\n\n".join(f"• {p}" for p in problems[:10]),
+            parent=self,
+        )
+
+    def after_sync(self):
+        self.refresh()
+        self.refresh_announcements()
+
+    def tick_countdown(self):
+        """Update the 'Left' column every second. Only text changes, nothing is rebuilt."""
+        if not self.show_archive.get():
+            now = datetime.now()
+            for row, due in self.row_due.items():
+                if not self.tree.exists(row):
+                    continue
+                left, tag = timeleft.short_countdown(due, now)
+                self.tree.set(row, "left", left)
+                old_tags = tuple(self.tree.item(row, "tags"))
+                kept = tuple(t for t in old_tags if t not in ("overdue", "soon"))
+                new_tags = kept + ((tag,) if tag else ())
+                if set(new_tags) != set(old_tags):  # e.g. it just became overdue
+                    self.tree.item(row, tags=new_tags)
+        self.after(1000, self.tick_countdown)
 
     def export_backup(self):
         path = filedialog.asksaveasfilename(
@@ -323,6 +477,7 @@ class App(tk.Tk):
             return
         self.refresh()
         self.refresh_exams()
+        self.refresh_announcements()
         messagebox.showinfo(
             "Import backup",
             f"Imported {result['deadlines']} deadlines and {result['exams']} exams "
@@ -368,6 +523,9 @@ class App(tk.Tk):
         box.pack(side="right")
         ttk.Label(footer, text="Theme:").pack(side="right", padx=(0, 5))
         box.bind("<<ComboboxSelected>>", self.change_theme)
+        self.sync_status = ttk.Label(footer, text="", cursor="hand2")
+        self.sync_status.pack(side="left")
+        self.sync_status.bind("<Button-1>", self.show_sync_problems)
 
     def change_theme(self, event=None):
         self.theme_mode = self.theme_var.get().lower()
@@ -399,6 +557,13 @@ class App(tk.Tk):
             card.configure(
                 bg=p["field"], highlightbackground=p["border"], highlightcolor=p["border"]
             )
+        self.news_text.configure(
+            bg=p["field"],
+            fg=p["fg"],
+            insertbackground=p["fg"],
+            selectbackground=p["select"],
+            selectforeground=p["select_fg"],
+        )
         self.plan_text.configure(
             bg=p["field"],
             fg=p["fg"],
@@ -469,38 +634,53 @@ class App(tk.Tk):
         self.subject_box.bind("<<ComboboxSelected>>", lambda event: self.refresh())
 
         # deadlines table
-        columns = ("id", "due", "left", "subject", "title")
+        columns = ("id", "due", "left", "subject", "title", "kind")
         self.tree = ttk.Treeview(
             self.deadlines_tab, columns=columns, show="headings", selectmode="browse"
         )
         self.setup_columns(
             self.tree,
             [
-                ("id", "ID", 40, False),
-                ("due", "Due", 100, False),
-                ("left", "Left", 100, False),
-                ("subject", "Subject", 140, True),
-                ("title", "Title", 280, True),
+                ("id", "ID", 44, False),
+                ("due", "Due", 140, False),
+                ("left", "Left", 110, False),
+                ("subject", "Subject", 190, True),
+                ("title", "Title", 330, True),
+                ("kind", "Type", 130, False),
             ],
         )
+        self.tree.column("id", anchor="center")
         self.tree.pack(fill="both", expand=True, padx=10, pady=(theme.px(10), 0))
         self.tree.bind("<Double-1>", self.open_edit)
+        right_click = "<Button-2>" if sys.platform == "darwin" else "<Button-3>"
+        self.tree.bind(right_click, lambda event: self.row_menu(event, self.tree, "deadline"))
         self.empty_label = ttk.Label(self.tree, style="Empty.TLabel", justify="center")
 
         self.show_archive = tk.BooleanVar(value=False)
 
         bar = ttk.Frame(self.deadlines_tab)
         bar.pack(fill="x", padx=10, pady=10)
-        widgets.Button(
-            bar, text="Add deadline", style="Accent.TButton", command=self.open_add
-        ).pack(side="left")
-        widgets.Button(
-            bar, text="Done", style="Success.TButton", command=self.mark_selected_done
-        ).pack(side="left", padx=5)
-        widgets.Button(bar, text="Restore", command=self.restore_selected).pack(side="left")
-        widgets.Button(
-            bar, text="Delete", style="Danger.TButton", command=self.delete_selected
-        ).pack(side="left", padx=5)
+        gap, group_gap = theme.px(6), theme.px(18)
+        # what you do with a deadline | where its material is | removing it
+        groups = [
+            [
+                ("Add deadline", "Accent.TButton", self.open_add),
+                ("Done", "Success.TButton", self.mark_selected_done),
+                ("Restore", None, self.restore_selected),
+            ],
+            [
+                ("Open on eCampus", None, self.open_selected_online),
+                ("Lectures", None, self.lectures_for_selection),
+            ],
+            [("Delete", "Danger.TButton", self.delete_selected)],
+        ]
+        for number, group in enumerate(groups):
+            for index, (text, style, command) in enumerate(group):
+                left = group_gap if number and index == 0 else (gap if index else 0)
+                options = {"style": style} if style else {}
+                widgets.Button(bar, text=text, command=command, **options).pack(
+                    side="left", padx=(left, 0)
+                )
         ttk.Checkbutton(
             bar, text="Show archive", variable=self.show_archive, command=self.refresh
         ).pack(side="right")
@@ -517,6 +697,20 @@ class App(tk.Tk):
             bar, text="Notify", variable=self.notify_var, command=self.toggle_notify
         ).pack(side="right")
 
+    def open_selected_online(self):
+        """Open the selected assignment, quiz or video itself on the school site."""
+        selection = self.tree.selection()
+        if not selection:
+            messagebox.showinfo("Open", "Select a deadline first.", parent=self)
+            return
+        item = self.find_deadline(int(self.tree.item(selection[0], "values")[0]))
+        if item and item.get("url"):
+            webbrowser.open(item["url"])
+        else:
+            messagebox.showinfo(
+                "Open", "This deadline was added by you, so it has no school page.", parent=self
+            )
+
     def open_add(self):
         AddDialog(self, on_saved=self.refresh)
 
@@ -524,7 +718,15 @@ class App(tk.Tk):
         row = self.tree.identify_row(event.y)
         if not row:
             return  # double-click on the header or on empty space
+        if self.tree.identify_column(event.x) == "#4":  # the Subject column
+            self.open_lectures(self.tree.item(row, "values")[3])
+            return
         deadline_id = int(self.tree.item(row, "values")[0])
+        if self.tree.identify_column(event.x) in ("#5", "#6"):  # Title or Type: open the item
+            item = self.find_deadline(deadline_id)
+            if item and item.get("url"):
+                webbrowser.open(item["url"])
+                return
         for item in deadlines.list_deadlines(include_done=True):
             if item["id"] == deadline_id:
                 AddDialog(self, on_saved=self.refresh, item=item)
@@ -603,6 +805,7 @@ class App(tk.Tk):
     def refresh(self):
         for row in self.tree.get_children():
             self.tree.delete(row)
+        self.row_due = {}
 
         self.update_subject_choices()
         query = self.search_var.get()
@@ -616,21 +819,36 @@ class App(tk.Tk):
                 self.tree.insert(
                     "",
                     "end",
-                    values=(item["id"], item["due"], "finished", item["subject"], item["title"]),
+                    values=(
+                        item["id"],
+                        timeleft.due_text(item["due"]),
+                        "finished",
+                        item["subject"],
+                        item["title"],
+                        type_text(item.get("kind", "")),
+                    ),
                     tags=("finished",),
                 )
             empty_text = "The archive is empty.\nFinished deadlines appear here."
         else:
             self.title("study-kit")
             for item in deadlines.filter_items(deadlines.list_deadlines(), query, subject):
-                left, tag = timeleft.deadline_label(deadlines.days_left(item))
+                left, tag = timeleft.short_countdown(item["due"])
                 tags = (tag,) if tag else ()
-                self.tree.insert(
+                row = self.tree.insert(
                     "",
                     "end",
-                    values=(item["id"], item["due"], left, item["subject"], item["title"]),
+                    values=(
+                        item["id"],
+                        timeleft.due_text(item["due"]),
+                        left,
+                        item["subject"],
+                        item["title"],
+                        type_text(item.get("kind", "")),
+                    ),
                     tags=tags,
                 )
+                self.row_due[row] = item["due"]
             empty_text = "No deadlines yet.\nClick Add deadline to create your first one."
 
         if filtering:
@@ -668,6 +886,9 @@ class App(tk.Tk):
         )
         self.exam_tree.pack(fill="x")
         self.exam_tree.bind("<<TreeviewSelect>>", self.show_plan)
+        right_click = "<Button-2>" if sys.platform == "darwin" else "<Button-3>"
+        self.exam_tree.bind(right_click, lambda event: self.row_menu(event, self.exam_tree, "exam"))
+        self.exam_tree.bind("<Double-1>", self.open_exam_lectures)
         self.exam_empty_label = ttk.Label(
             self.exam_tree,
             text="No exams yet.\nClick Add exam to plan your first one.",
@@ -688,6 +909,145 @@ class App(tk.Tk):
             bar, text="Delete exam", style="Danger.TButton", command=self.delete_selected_exam
         ).pack(side="left", padx=5)
 
+    # ---------- Announcements tab ----------
+
+    def build_news_tab(self):
+        pane = ttk.Panedwindow(self.news_tab, orient="vertical")
+        pane.pack(fill="both", expand=True, padx=10, pady=10)
+        top = ttk.Frame(pane)
+        filters = ttk.Frame(top)
+        filters.pack(fill="x", pady=(0, 6))
+        ttk.Label(filters, text="Subject:").pack(side="left")
+        self.news_course = tk.StringVar(value=ALL_SUBJECTS)
+        self.news_course_box = ttk.Combobox(
+            filters,
+            textvariable=self.news_course,
+            values=[ALL_SUBJECTS],
+            state="readonly",
+            width=28,
+        )
+        self.news_course_box.pack(side="left", padx=5)
+        self.news_course_box.bind("<<ComboboxSelected>>", lambda e: self.refresh_announcements())
+        columns = ("time", "course", "board", "title")
+        self.news_tree = ttk.Treeview(top, columns=columns, show="headings", selectmode="browse")
+        self.setup_columns(
+            self.news_tree,
+            [
+                ("time", "Date", 130, False),
+                ("course", "Course", 190, True),
+                ("board", "Board", 110, False),
+                ("title", "Title", 360, True),
+            ],
+        )
+        self.news_tree.pack(fill="both", expand=True)
+        bold = tkfont.nametofont("TkDefaultFont").copy()
+        bold.configure(weight="bold")
+        self.news_tree.tag_configure("unread", font=bold)
+        self.news_tree.bind("<<TreeviewSelect>>", self.show_announcement)
+        self.news_tree.bind("<Double-1>", self.open_announcement)
+        self.news_empty = ttk.Label(
+            self.news_tree,
+            style="Empty.TLabel",
+            justify="center",
+            text="No announcements yet.\nConnect your school in File > School account.",
+        )
+        pane.add(top, weight=3)
+
+        bottom = ttk.Frame(pane)
+        self.news_text = tk.Text(bottom, height=8, wrap="word", borderwidth=0, padx=8, pady=6)
+        self.news_text.pack(fill="both", expand=True, pady=(8, 0))
+        self.news_text.configure(state="disabled")
+        bar = ttk.Frame(bottom)
+        bar.pack(fill="x", pady=(8, 0))
+        widgets.Button(bar, text="Open on school site", command=self.open_announcement).pack(
+            side="left"
+        )
+        widgets.Button(bar, text="Mark all read", command=self.mark_all_read).pack(
+            side="left", padx=5
+        )
+        pane.add(bottom, weight=2)
+        self.news_by_row = {}
+
+    def refresh_announcements(self):
+        for row in self.news_tree.get_children():
+            self.news_tree.delete(row)
+        self.news_by_row = {}
+        every = sync.list_announcements()
+        courses = sorted({item["course"] for item in every})
+        self.news_course_box.configure(values=[ALL_SUBJECTS] + courses)
+        if self.news_course.get() not in courses:
+            self.news_course.set(ALL_SUBJECTS)
+        chosen = self.news_course.get()
+        items = [i for i in every if chosen == ALL_SUBJECTS or i["course"] == chosen]
+        for item in items:
+            when = item["time"].replace("T", " ")[:16]
+            row = self.news_tree.insert(
+                "",
+                "end",
+                values=(
+                    when,
+                    item["course"],
+                    item.get("board", ""),
+                    ("● " if not item.get("read") else "") + item["title"],
+                ),
+                tags=() if item.get("read") else ("unread",),
+            )
+            self.news_by_row[row] = item
+        if items:
+            self.news_empty.place_forget()
+        else:
+            problem = sync.announcement_problem()
+            if problem:
+                text = f"Announcements could not be read:\n{problem}"
+            elif every:
+                text = "No announcements for this subject."
+            else:
+                text = "No announcements yet.\nConnect your school in File > School account."
+            self.news_empty.configure(text=text, wraplength=theme.px(520))
+            self.news_empty.place(relx=0.5, rely=0.4, anchor="center")
+        unread = sum(1 for item in every if not item.get("read"))
+        title = f"Announcements ({unread})" if unread else "Announcements"
+        self.notebook.tab(self.news_tab, text=title)
+
+    def selected_announcement(self):
+        selection = self.news_tree.selection()
+        return self.news_by_row.get(selection[0]) if selection else None
+
+    def show_announcement(self, event=None):
+        item = self.selected_announcement()
+        if item is None:
+            return
+        header = f"{item['title']}\n{item['course']}  ·  {item.get('author', '')}\n\n"
+        self.news_text.configure(state="normal")
+        self.news_text.delete("1.0", "end")
+        self.news_text.insert("1.0", header + (item.get("text") or "(no text)"))
+        self.news_text.configure(state="disabled")
+        if not item.get("read"):
+            sync.mark_read([item["source"]])
+            item["read"] = True
+            row = self.news_tree.selection()[0]
+            self.news_tree.item(row, tags=())
+            self.news_tree.set(row, "title", item["title"])
+            unread = sync.unread_count()
+            self.notebook.tab(
+                self.news_tab, text=f"Announcements ({unread})" if unread else "Announcements"
+            )
+
+    def open_announcement(self, event=None):
+        item = self.selected_announcement()
+        if item and item.get("url"):
+            webbrowser.open(item["url"])
+
+    def mark_all_read(self):
+        sync.mark_read()
+        self.refresh_announcements()
+
+    def open_exam_lectures(self, event):
+        """Double-click an exam to open the lecture files of its subject."""
+        row = self.exam_tree.identify_row(event.y)
+        if row:
+            self.open_lectures(self.exam_tree.item(row, "values")[3])
+
     def open_add_exam(self):
         ExamDialog(self, on_saved=self.refresh_exams)
 
@@ -705,6 +1065,7 @@ class App(tk.Tk):
         if messagebox.askyesno("Delete", "Delete this exam permanently?"):
             exams.delete_exam(exam_id)
             self.refresh_exams()
+        self.refresh_announcements()
 
     def refresh_exams(self):
         for row in self.exam_tree.get_children():
@@ -752,7 +1113,24 @@ class App(tk.Tk):
                 return
 
 
+def finish_school_login(address: str) -> None:
+    """Windows started us with the browser's moodlemobile://... answer: save it and quit."""
+    from studykit import moodle, sync
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        sync.finish_browser_login(address)
+        messagebox.showinfo("study-kit", "Logged in. You can go back to study-kit.")
+    except moodle.MoodleError as error:
+        messagebox.showerror("study-kit", str(error))
+    root.destroy()
+
+
 def main():
+    if len(sys.argv) >= 3 and sys.argv[1] == "--school-callback":
+        finish_school_login(sys.argv[2])
+        return
     theme.enable_high_dpi()  # must come before the window is created
     App().mainloop()
 

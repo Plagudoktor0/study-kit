@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from pathlib import Path
 
@@ -5,13 +6,25 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from studykit import backup, deadlines, exams, ics, ocr, pdf_tools, timeleft
+from studykit import (
+    backup,
+    deadlines,
+    exams,
+    ics,
+    moodle,
+    ocr,
+    pdf_tools,
+    sync,
+    timeleft,
+)
 
 app = typer.Typer(help="study-kit: small tools for student life.")
 exam_app = typer.Typer(help="Add exams and get a day-by-day study plan.")
 pdf_app = typer.Typer(help="Merge, split, rotate PDFs and extract their text.")
 app.add_typer(exam_app, name="exam")
 app.add_typer(pdf_app, name="pdf")
+school_app = typer.Typer(help="Sync deadlines and lecture files from your school's Moodle site.")
+app.add_typer(school_app, name="school")
 console = Console()
 
 DATE_FORMATS = ["%Y-%m-%d"]
@@ -29,13 +42,20 @@ def fail(message: str) -> None:
 @app.command()
 def add(
     title: str = typer.Argument(..., help="What needs to be done"),
-    due: datetime = typer.Option(
-        ..., "--due", "-d", formats=DATE_FORMATS, help="Due date, e.g. 2026-12-01"
+    due: str = typer.Option(
+        ...,
+        "--due",
+        "-d",
+        help='2026-12-01 (means 23:59), "2026-12-01 14:30" or "2026-12-01 14:30:15"',
     ),
     subject: str = typer.Option("", "--subject", "-s", help="Course name"),
 ):
     """Add a new deadline."""
-    item = deadlines.add_deadline(title, subject, due.date())
+    try:
+        moment = timeleft.parse_input(due)
+    except ValueError as error:
+        fail(str(error))
+    item = deadlines.add_deadline(title, subject, moment)
     console.print(f"[green]Added #{item['id']}:[/green] {item['title']} (due {item['due']})")
 
 
@@ -64,7 +84,11 @@ def list_cmd(
     table.add_column("Done")
     for d in items:
         table.add_row(
-            str(d["id"]), d["due"], d["subject"], d["title"], "yes" if d["done"] else "no"
+            str(d["id"]),
+            timeleft.due_text(d["due"]),
+            d["subject"],
+            d["title"],
+            "yes" if d["done"] else "no",
         )
     console.print(table)
 
@@ -110,7 +134,11 @@ def next_cmd():
     else:
         when = f"in {days} day(s)"
     subject = item["subject"] or "no subject"
-    console.print(f"[bold]{item['title']}[/bold] ({subject}), due {item['due']}, {when}")
+    left, _ = timeleft.countdown(item["due"])
+    console.print(
+        f"[bold]{item['title']}[/bold] ({subject}), due {timeleft.due_text(item['due'])}, "
+        f"{when} ({left})"
+    )
 
 
 # ---------- Backup and calendar ----------
@@ -316,6 +344,219 @@ def pdf_text(
         f"[green]Saved:[/green] {output} ({result['characters']} characters, "
         f"{result['ocr_pages']} of {result['pages']} pages read with OCR)"
     )
+
+
+# ---------- School site (Moodle: eCampus, APU, ...) ----------
+
+
+def school_client() -> moodle.Client:
+    try:
+        saved = moodle.load_login()
+    except moodle.MoodleError as error:
+        fail(str(error))
+    if saved is None:
+        fail("Not logged in. Run: studykit school login")
+    return moodle.Client(saved["token"], saved["site"], private=saved.get("private", ""))
+
+
+@school_app.command("login")
+def school_login(
+    site: str = typer.Argument(
+        ..., help="Your school's e-learning address, e.g. ecampus.myuni.ac.kr"
+    ),
+    password: bool = typer.Option(
+        False, "--password", help="Type ID and password here instead of using the browser"
+    ),
+):
+    """Log in once through your browser (the school's normal login page)."""
+    try:
+        config = moodle.site_config(moodle.normalize_site(site))
+    except moodle.MoodleError as error:
+        fail(str(error))
+    console.print(f"[bold]{config['name']}[/bold] ({config['site']})")
+    if password:
+        username = typer.prompt("ID")
+        secret = typer.prompt("Password (not saved)", hide_input=True)
+        try:
+            token, private = moodle.get_tokens(username, secret, config["site"])
+            moodle.save_login(config["site"], username, token, private)
+        except moodle.MoodleError as error:
+            fail(str(error))
+    else:
+        browser_login(config["site"])
+    console.print("[green]Logged in.[/green] Now run: studykit school sync")
+
+
+def browser_login(site: str, wait_seconds: int = 300) -> None:
+    """Open the school's login page and wait until the browser hands the token back."""
+    import time
+    import webbrowser
+
+    try:
+        moodle.delete_login()
+        url = sync.start_browser_login(site)
+    except moodle.MoodleError as error:
+        fail(str(error))
+    console.print("Log in in the browser. When it asks to open study-kit (or Python), allow it.")
+    webbrowser.open(url)
+    with console.status("Waiting for the login..."):
+        for _ in range(wait_seconds // 2):
+            time.sleep(2)
+            saved = moodle.load_login()
+            if saved and saved["site"] == site:
+                return
+    fail("No login arrived within 5 minutes. Run 'studykit school login' to try again.")
+
+
+@school_app.command("callback", hidden=True)
+def school_callback(address: str = typer.Argument(...)):
+    """Run by Windows when the browser opens moodlemobile://... after a browser login."""
+    try:
+        sync.finish_browser_login(address)
+    except moodle.MoodleError as error:
+        fail(str(error))
+    console.print("[green]Logged in.[/green] You can close this window.")
+
+
+@school_app.command("logout")
+def school_logout():
+    """Forget the saved login."""
+    try:
+        moodle.delete_login()
+    except moodle.MoodleError as error:
+        fail(str(error))
+    console.print("[green]Logged out.[/green]")
+
+
+@school_app.command("check")
+def school_check():
+    """Show what study-kit can read from the school site. Changes nothing."""
+    client = school_client()
+    try:
+        with console.status("Reading the school site..."):
+            report = moodle.check(client)
+    except moodle.MoodleError as error:
+        fail(str(error))
+    console.print(f"[bold]{report['site']}[/bold], logged in as {report['user']}")
+    console.print(f"Courses: {len(report['courses'])}")
+    for semester, group in sync.semesters(report["courses"]):
+        console.print(f"[bold]{semester}[/bold]")
+        for course in group:
+            now = " [green](now)[/green]" if course["current"] else ""
+            console.print(f"  - {course['name']}{now}")
+    console.print(f"Checked below: {len(report['checked'])} courses running now")
+
+    table = Table(title="Deadlines found")
+    for column in ("Due", "Type", "Subject", "Title", "Done"):
+        table.add_column(column)
+    done_marks = {True: "[green]yes[/green]", False: "no", None: "?"}
+    for item in report["deadlines"]:
+        table.add_row(
+            item["due"].strftime("%Y-%m-%d %H:%M:%S"),
+            moodle.display_kind(item["kind"]),
+            item["subject"],
+            item["title"],
+            done_marks[item.get("finished")],
+        )
+    console.print(table)
+    console.print("Done: yes = handed in / watched, no = not yet, ? = eCampus does not say")
+
+    by_course = {}
+    for file in report["files"]:
+        by_course[file["course"]] = by_course.get(file["course"], 0) + 1
+    console.print(f"Lecture files found: {len(report['files'])}")
+    for name, count in by_course.items():
+        console.print(f"  - {name}: {count}")
+
+    console.print(f"Team selections: {len(report.get('teams', []))}")
+    for team in report.get("teams", []):
+        due = team["due"].strftime("%Y-%m-%d %H:%M") if team["due"] else "no deadline given"
+        console.print(f"  - {team['subject']}: {team['title']} ({due})")
+
+    boards = report.get("boards", [])
+    console.print(f"Notice boards: {len(boards)}")
+    for course, name in boards:
+        console.print(f"  - {course}: {name}")
+    login = "ready" if report.get("web_login") else "log out and log in again to turn it on"
+    console.print(f"Web login for boards: {login}")
+    functions = ", ".join(report.get("board_functions", [])) or "none"
+    console.print(f"Board functions of the school's app service: {functions}")
+    console.print(f"Announcements found: {len(report['announcements'])}")
+    for item in report["announcements"][:5]:
+        when = item["time"].strftime("%Y-%m-%d") if item.get("time") else "?"
+        text = "with text" if item.get("text") else "no text"
+        console.print(f"  - {when} {item['course']}: {item['title']} ({text})")
+    kinds = ", ".join(f"{name} {count}" for name, count in sorted(report["module_types"].items()))
+    console.print(f"Item types in these courses: {kinds}")
+    for problem in report["problems"]:
+        console.print(f"[yellow]Could not read {problem}[/yellow]")
+
+
+@school_app.command("page")
+def school_page(url: str = typer.Argument(..., help="A 공지사항 or team selection address")):
+    """Read one eCampus page as you, to see what study-kit understands of it. Changes nothing.
+
+    A copy of the page is saved (without login keys) so it can be sent for a fix.
+    """
+    client = school_client()
+    try:
+        with console.status("Reading the page..."):
+            page = client.web_page(url)
+    except moodle.MoodleError as error:
+        fail(str(error))
+    title = re.search(r"<title>(.*?)</title>", page, re.IGNORECASE | re.DOTALL)
+    console.print("[green]Web login works.[/green]")
+    console.print(f"Page title: {moodle.strip_tags(title.group(1)) if title else '?'}")
+    if "ubboard" in url:
+        posts = moodle.board_posts(page, client.base_url)
+        console.print(f"Posts understood: {len(posts)}")
+        for post in posts[:5]:
+            when = post["time"].strftime("%Y-%m-%d %H:%M") if post["time"] else "no date"
+            console.print(f"  - {when}  {post['title']}")
+    if "ubgroup" in url:
+        team = moodle.team_info(page)
+        due = team["due"].strftime("%Y-%m-%d %H:%M") if team["due"] else "not found"
+        joined = {True: "yes", False: "no", None: "?"}[team["joined"]]
+        console.print(f"Closing date: {due}")
+        console.print(f"You are in a team: {joined}")
+    target = Path.home() / "Desktop" / "studykit-page.html"
+    if not target.parent.is_dir():
+        target = Path.home() / "studykit-page.html"
+    target.write_text(moodle.redact(page), encoding="utf-8")
+    console.print(f"Saved a copy without login keys: {target}")
+
+
+@school_app.command("sync")
+def school_sync(
+    no_files: bool = typer.Option(False, "--no-files", help="Deadlines only, no downloads"),
+):
+    """Add and update school deadlines, and download new lecture files."""
+    client = school_client()
+    try:
+        with console.status("Syncing...") as status:
+
+            def progress(text: str, done: int, total: int) -> None:
+                status.update(f"{text}... {done}/{total}" if total else f"{text}...")
+
+            result = sync.run(client, with_files=not no_files, progress=progress)
+    except moodle.MoodleError as error:
+        fail(str(error))
+    d = result["deadlines"]
+    console.print(
+        f"[green]Deadlines:[/green] {d['added']} new, {d['updated']} updated, "
+        f"{d['completed']} handed in, {d['unchanged']} unchanged ({result['courses']} courses)"
+    )
+    console.print(f"[green]Announcements:[/green] {result.get('announcements', 0)} new")
+    if "files" in result:
+        f = result["files"]
+        console.print(
+            f"[green]Lecture files:[/green] {f['downloaded']} downloaded, {f['failed']} failed, "
+            f"in {sync.lectures_folder()}"
+        )
+        for error in f["errors"]:
+            console.print(f"[yellow]{error}[/yellow]")
+    for problem in result["problems"]:
+        console.print(f"[yellow]Could not read {problem}[/yellow]")
 
 
 if __name__ == "__main__":

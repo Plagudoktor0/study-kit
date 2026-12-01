@@ -1,10 +1,16 @@
-from datetime import date
+from datetime import date, datetime, time
 
 from studykit import storage, timeleft
 
 
-def add_deadline(title: str, subject: str, due: date) -> dict:
-    """Create a new deadline, save it, and return it."""
+def add_deadline(
+    title: str, subject: str, due: date | datetime, source: str = "", url: str = ""
+) -> dict:
+    """Create a new deadline, save it, and return it.
+
+    `due` is a day (meaning 23:59 that day) or an exact date and time.
+    `source` marks deadlines that came from a school site, so a sync can update them.
+    """
     data = storage.load()
     items = data["deadlines"]
     new_id = max((d["id"] for d in items), default=0) + 1
@@ -12,12 +18,21 @@ def add_deadline(title: str, subject: str, due: date) -> dict:
         "id": new_id,
         "title": title,
         "subject": subject,
-        "due": due.isoformat(),  # stored as text like "2026-12-01"
+        "due": timeleft.to_storage(due),  # "2026-12-01" or "2026-12-01T14:30:00"
         "done": False,
     }
+    if source:
+        item["source"] = source
+    if url:
+        item["url"] = url
     items.append(item)
     storage.save(data)
     return item
+
+
+def due_key(item: dict) -> datetime:
+    """Sort key: the exact due moment (a day only counts as 23:59)."""
+    return timeleft.parse_due(item["due"])
 
 
 def list_deadlines(include_done: bool = False) -> list[dict]:
@@ -25,7 +40,7 @@ def list_deadlines(include_done: bool = False) -> list[dict]:
     items = storage.load()["deadlines"]
     if not include_done:
         items = [d for d in items if not d["done"]]
-    return sorted(items, key=lambda d: d["due"])
+    return sorted(items, key=due_key)
 
 
 def filter_items(items: list[dict], query: str = "", subject: str = "") -> list[dict]:
@@ -92,7 +107,7 @@ def delete_deadline(deadline_id: int) -> bool:
 def list_finished() -> list[dict]:
     """Return finished deadlines, newest due date first."""
     items = [d for d in storage.load()["deadlines"] if d["done"]]
-    return sorted(items, key=lambda d: d["due"], reverse=True)
+    return sorted(items, key=due_key, reverse=True)
 
 
 def restore_deadline(deadline_id: int) -> dict | None:
@@ -106,30 +121,35 @@ def restore_deadline(deadline_id: int) -> dict | None:
     return None
 
 
-def update_deadline(deadline_id: int, title: str, subject: str, due: date) -> dict | None:
+def update_deadline(
+    deadline_id: int, title: str, subject: str, due: date | datetime
+) -> dict | None:
     """Change title, subject and due date. Returns None if the ID doesn't exist."""
     data = storage.load()
     for item in data["deadlines"]:
         if item["id"] == deadline_id:
             item["title"] = title
             item["subject"] = subject
-            item["due"] = due.isoformat()
+            item["due"] = timeleft.to_storage(due)
             storage.save(data)
             return item
     return None
 
 
-def summary(today: date | None = None) -> dict:
-    """Counts for the dashboard cards. 'week' means due today up to 7 days ahead."""
-    today = today or date.today()
+def summary(today: date | None = None, now: datetime | None = None) -> dict:
+    """Counts for the dashboard cards. 'week' means due from now up to 7 days ahead.
+
+    A deadline is overdue as soon as its time has passed, to the second.
+    """
+    if now is None:
+        now = datetime.combine(today, time.min) if today else datetime.now()
     items = storage.load()["deadlines"]
     active = [d for d in items if not d["done"]]
     overdue = 0
     week = 0
     for item in active:
-        left = timeleft.days_until(item["due"], today)
-        if left < 0:
+        if timeleft.seconds_until(item["due"], now) < 0:
             overdue += 1
-        elif left <= 7:
+        elif timeleft.days_until(item["due"], now.date()) <= 7:
             week += 1
     return {"overdue": overdue, "week": week, "finished": len(items) - len(active)}

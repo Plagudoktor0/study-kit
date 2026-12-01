@@ -80,3 +80,11 @@ def test_pdf_errors_are_readable(tmp_path):
     assert result.exit_code == 1 and "outside the document" in result.output
     result = runner.invoke(app, ["pdf", "merge", str(one), "-o", str(tmp_path / "x.pdf")])
     assert result.exit_code == 1 and "at least two" in result.output
+
+
+def test_add_with_exact_time():
+    result = runner.invoke(app, ["add", "Lab", "--due", "2026-12-01 14:30:15"])
+    assert result.exit_code == 0, result.output
+    assert "2026-12-01 14:30:15" in runner.invoke(app, ["list"]).output
+    bad = runner.invoke(app, ["add", "Lab", "--due", "soon"])
+    assert bad.exit_code == 1 and "not a date" in bad.output

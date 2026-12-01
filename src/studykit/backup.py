@@ -5,7 +5,7 @@ import shutil
 from datetime import date, datetime
 from pathlib import Path
 
-from studykit import storage
+from studykit import storage, timeleft
 
 FORMAT_NAME = "study-kit-backup"
 FORMAT_VERSION = 1
@@ -65,6 +65,16 @@ def _iso_date(value, where: str) -> str:
         raise BackupError(f"{where}: the date must look like 2026-12-01") from None
 
 
+def _iso_due(value, where: str) -> str:
+    """A day ('2026-12-01') or a day with a time ('2026-12-01T14:30:00')."""
+    try:
+        return timeleft.to_storage(timeleft.parse_input(str(value).replace("T", " ")))
+    except (TypeError, ValueError):
+        raise BackupError(
+            f"{where}: the date must look like 2026-12-01 or 2026-12-01T14:30:00"
+        ) from None
+
+
 def _clean_deadline(raw, number: int) -> dict:
     where = f"Deadline {number}"
     if (
@@ -76,12 +86,16 @@ def _clean_deadline(raw, number: int) -> dict:
     subject = raw.get("subject", "")
     if not isinstance(subject, str):
         raise BackupError(f"{where}: the subject must be text")
-    return {
+    item = {
         "title": raw["title"].strip(),
         "subject": subject.strip(),
-        "due": _iso_date(raw.get("due"), where),
+        "due": _iso_due(raw.get("due"), where),
         "done": bool(raw.get("done", False)),
     }
+    for key in ("source", "url", "kind"):  # deadlines that came from a school site
+        if isinstance(raw.get(key), str) and raw[key]:
+            item[key] = raw[key]
+    return item
 
 
 def _clean_exam(raw, number: int) -> dict:
