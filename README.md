@@ -212,8 +212,7 @@ python -m venv .venv-build
 pip install -e ".[ocr]"
 pip install pyinstaller
 pyinstaller --onefile --windowed --name study-kit --paths src --hidden-import babel.numbers --hidden-import 
---hidden-import keyring.backends.Windows
-winotify --collect-all rapidocr launcher.py
+winotify --collect-all rapidocr launcher.py --hidden-import keyring.backends.Windows
 ```
 
 The exe appears in the `dist` folder. Zip it and upload the zip to the release. The `--hidden-import` options are needed because the calendar and notification libraries load some modules in a way PyInstaller can't detect, and `--collect-all rapidocr` bundles the OCR engine.
