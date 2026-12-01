@@ -4,7 +4,6 @@ Network work runs in a background thread, so the window never freezes. The threa
 touches the window; the window checks on it every 200 ms (`after`), like the OCR does.
 """
 
-import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -13,7 +12,7 @@ from tkinter import messagebox, ttk
 
 from studykit import moodle, notifier, reminders, sync, theme, widgets
 
-BROWSER_LOGIN = sys.platform == "win32"  # the browser can hand the login back on Windows
+BROWSER_LOGIN = moodle.browser_login_supported()  # Windows .exe and macOS .app
 WAIT_SECONDS = 300
 
 
@@ -83,7 +82,7 @@ class SchoolDialog(tk.Toplevel):
             row=3, column=1, sticky="w", padx=12
         )
 
-        # ID and password: only where the browser can't hand the login back (macOS)
+        # ID and password: only where the browser can't hand the login back (Mac, from source)
         self.form = ttk.Frame(self)
         self.form.grid(row=4, column=0, columnspan=2, sticky="w", **pad)
         ttk.Label(self.form, text="ID").grid(row=0, column=0, sticky="w", pady=3)

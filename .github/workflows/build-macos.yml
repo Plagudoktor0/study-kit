@@ -1,7 +1,8 @@
-name: Build macOS app
+name: Build apps
+# Push a version tag (git tag v0.5.1 && git push origin v0.5.1) to build the Windows .exe and
+# the macOS .app and put both into one draft release. "Run workflow" builds without releasing.
 on:
   push:
-    branches: [macos]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -9,23 +10,75 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    runs-on: macos-latest
+  windows:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[ocr]" pyinstaller
-      - run: pyinstaller --windowed --name study-kit --paths src --hidden-import babel.numbers --collect-all rapidocr launcher.py --hidden-import keyring.backends.macOS --collect-submodules keyring
+      - run: pip install -e ".[ocr]" pyinstaller pytest
+      - run: pytest
+      - run: >
+          pyinstaller --onefile --windowed --name study-kit --paths src
+          --hidden-import babel.numbers --hidden-import winotify
+          --hidden-import keyring.backends.Windows --collect-submodules keyring
+          --collect-all rapidocr launcher.py
+      - run: Compress-Archive -Path dist/study-kit.exe -DestinationPath dist/study-kit-windows.zip
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: study-kit-windows
+          path: dist/study-kit-windows.zip
+
+  macos:
+    runs-on: macos-latest # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[ocr]" pyinstaller pytest
+      - run: pytest
+      - run: >
+          pyinstaller --windowed --name study-kit --paths src
+          --osx-bundle-identifier io.github.plagudoktor0.studykit
+          --hidden-import babel.numbers
+          --hidden-import keyring.backends.macOS --collect-submodules keyring
+          --collect-all rapidocr launcher.py
+      - name: Let the browser hand the school login back (moodlemobile://)
+        run: |
+          plist=dist/study-kit.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy \
+            -c "Add :CFBundleURLTypes array" \
+            -c "Add :CFBundleURLTypes:0 dict" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLName string io.github.plagudoktor0.studykit.login" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" \
+            -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string moodlemobile" \
+            "$plist"
+          plutil -p "$plist" | grep -A3 CFBundleURLSchemes
+          # changing Info.plist breaks PyInstaller's signature: sign again (ad hoc, no Apple ID)
+          codesign --force --deep --sign - dist/study-kit.app
+          codesign --verify --deep dist/study-kit.app
       - run: ditto -c -k --keepParent dist/study-kit.app dist/study-kit-macos.zip
       - uses: actions/upload-artifact@v4
         with:
           name: study-kit-macos
           path: dist/study-kit-macos.zip
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/study-kit-macos.zip
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
           draft: true
+          files: |
+            dist/study-kit-windows.zip
+            dist/study-kit-macos.zip
           generate_release_notes: true

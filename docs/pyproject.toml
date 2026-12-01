@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "studykit"
+version = "0.5.1"
+description = "Desktop app for students: school (Moodle) sync, deadlines, exam planner, PDF toolkit"
+requires-python = ">=3.10"
+dependencies = [
+    "typer",
+    "rich",
+    "pypdf",
+    "tkcalendar",
+    "winotify; sys_platform == 'win32'",
+    "keyring>=24",
+]
+
+[project.optional-dependencies]
+ocr = ["rapidocr", "onnxruntime", "pypdfium2", "pillow"]
+
+[project.scripts]
+studykit = "studykit.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]

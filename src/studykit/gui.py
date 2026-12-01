@@ -258,6 +258,9 @@ class App(tk.Tk):
         self.news_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.news_tab, text="Announcements")
 
+        if sys.platform == "darwin":  # macOS hands moodlemobile://... to the running app
+            self.createcommand("::tk::mac::LaunchURL", self.got_school_url)
+
         self.build_menu()
         self.build_deadlines_tab()
         self.build_exams_tab()
@@ -326,6 +329,21 @@ class App(tk.Tk):
         file_menu.add_command(label="Open lectures folder", command=lambda: self.open_lectures(""))
 
     # ---------- School site ----------
+
+    def got_school_url(self, *addresses):
+        """macOS: the browser finished the school login and opened moodlemobile://token=...
+
+        The login window is waiting for the saved login, exactly like on Windows."""
+        for address in addresses:
+            if not str(address).startswith(f"{moodle.URL_SCHEME}://"):
+                continue
+            try:
+                sync.finish_browser_login(str(address))
+            except moodle.MoodleError as error:
+                messagebox.showerror("School account", str(error), parent=self)
+                return
+            self.lift()
+            self.focus_force()
 
     def open_school(self):
         school_panel.SchoolDialog(self, on_login=self.choose_courses)
@@ -1114,7 +1132,8 @@ class App(tk.Tk):
 
 
 def finish_school_login(address: str) -> None:
-    """Windows started us with the browser's moodlemobile://... answer: save it and quit."""
+    """Windows started a second study-kit with the browser's moodlemobile://... answer:
+    save it and quit. (On a Mac the running app gets it instead: App.got_school_url.)"""
     from studykit import moodle, sync
 
     root = tk.Tk()

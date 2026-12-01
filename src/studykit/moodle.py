@@ -236,10 +236,29 @@ def handler_command() -> str:
     return f'"{python}" -m studykit.gui --school-callback "%1"'
 
 
+def browser_login_supported(platform: str | None = None, frozen: bool | None = None) -> bool:
+    """Can the browser hand the login back to study-kit here?
+
+    Windows: always (study-kit registers itself for moodlemobile:// addresses).
+    macOS: in the study-kit.app download, whose Info.plist claims moodlemobile://.
+    Running from source on a Mac there is no app to claim it, so ID and password are used."""
+    platform = platform or sys.platform
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    return platform == "win32" or (platform == "darwin" and frozen)
+
+
 def register_url_handler(command: str | None = None) -> None:
-    """Let the browser hand the login back to study-kit (Windows, current user only)."""
+    """Let the browser hand the login back to study-kit (Windows, current user only).
+
+    On a Mac nothing needs to be done: study-kit.app claims the address in its Info.plist,
+    and the running app receives it through Tk's ::tk::mac::LaunchURL."""
+    if sys.platform == "darwin" and browser_login_supported():
+        return
     if sys.platform != "win32":
-        raise MoodleError("Browser login works on Windows for now. On a Mac, use ID and password.")
+        raise MoodleError(
+            "Browser login needs the study-kit app (Windows .exe or macOS .app). "
+            "From source on a Mac, use ID and password: studykit school login --password <site>"
+        )
     import winreg
 
     key_path = rf"Software\Classes\{URL_SCHEME}"

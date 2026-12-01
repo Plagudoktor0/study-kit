@@ -600,3 +600,28 @@ def test_sync_saves_what_it_could_not_read(monkeypatch, tmp_path):
     problems = sync.last_problems()
     assert any(p.startswith("assignments:") for p in problems)
     assert sync.announcement_problem() == "" or "announcements" in " ".join(problems)
+
+
+def test_browser_login_on_windows_and_mac_app():
+    assert moodle.browser_login_supported("win32", frozen=False)
+    assert moodle.browser_login_supported("win32", frozen=True)
+    assert moodle.browser_login_supported("darwin", frozen=True)  # study-kit.app
+    assert not moodle.browser_login_supported("darwin", frozen=False)  # from source
+    assert not moodle.browser_login_supported("linux", frozen=True)
+
+
+def test_mac_app_needs_no_registry(monkeypatch):
+    monkeypatch.setattr(moodle.sys, "platform", "darwin")
+    monkeypatch.setattr(moodle.sys, "frozen", True, raising=False)
+    moodle.register_url_handler()  # nothing to do, no error
+
+
+def test_mac_source_run_explains_password_login(monkeypatch):
+    monkeypatch.setattr(moodle.sys, "platform", "darwin")
+    monkeypatch.delattr(moodle.sys, "frozen", raising=False)
+    try:
+        moodle.register_url_handler()
+    except moodle.MoodleError as error:
+        assert "--password" in str(error)
+    else:
+        raise AssertionError("expected a MoodleError")
