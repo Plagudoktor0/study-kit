@@ -137,3 +137,9 @@ def test_probe_suggests_web_login_when_there_is_a_form():
     report = probe.probe("lms.example.kz", getter(None, form))
     assert "web login" in report["ways"]
     assert "File > School account" in report["advice"][0]
+
+
+def test_opening_events_in_a_calendar_are_not_deadlines():
+    text = CAL.replace("Lab 3 is due", "Lecture video opens")
+    found = ical.deadlines_from(text, now=datetime(2026, 12, 4))
+    assert [f["source"] for f in found] == ["ics:222@lms.example.edu"]

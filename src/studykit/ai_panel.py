@@ -9,7 +9,7 @@ import tkinter.font as tkfont
 from tkinter import messagebox, ttk
 
 from studykit.lecture_picker import LecturePicker
-from studykit import ai_client, ai_study, ocr, school_panel, theme, widgets
+from studykit import ai_client, ai_study, ocr, richtext, school_panel, theme, widgets
 
 LANGUAGE_NAMES = {
     (name if NATIVE == name else f"{name} - {NATIVE}"): code
@@ -183,7 +183,7 @@ class OcrDialog(tk.Toplevel):
         super().__init__(parent)
         self.title("OCR languages")
         self.transient(parent.winfo_toplevel())
-        self.geometry(f"{theme.px(520)}x{theme.px(430)}")
+        self.geometry(f"{theme.px(560)}x{theme.px(500)}")
         theme.style_titlebar(self)
         self.busy = False
         body = ttk.Frame(self, padding=14)
@@ -192,21 +192,29 @@ class OcrDialog(tk.Toplevel):
             body,
             text="Used only for lectures that are scans or pictures. Each model is a small "
             "download (about 8 to 30 MB) and then works offline.",
-            wraplength=theme.px(480),
+            wraplength=theme.px(520),
             justify="left",
         ).pack(anchor="w")
         if not ocr.is_available():
             ttk.Label(
                 body,
                 text='OCR is not installed. Run: pip install "study-kit[ocr]"',
-                wraplength=theme.px(480),
+                wraplength=theme.px(520),
             ).pack(anchor="w", pady=(6, 0))
         row = ttk.Frame(body)
         row.pack(side="bottom", fill="x", pady=(8, 0))
+        self.auto_var = tk.BooleanVar(value=ocr.is_auto())
+        ttk.Checkbutton(
+            body,
+            text="Choose languages automatically (recommended): if a page is read badly, "
+            "the other downloaded languages are tried too",
+            variable=self.auto_var,
+            command=lambda: ocr.set_auto(self.auto_var.get()),
+        ).pack(side="bottom", anchor="w", pady=(6, 0))
         self.state = ttk.Label(
             body,
             text="Select a language in the list, then press Download.",
-            wraplength=theme.px(480),
+            wraplength=theme.px(520),
             justify="left",
         )
         self.state.pack(side="bottom", anchor="w")
@@ -218,24 +226,28 @@ class OcrDialog(tk.Toplevel):
         self.tree.column("#0", width=theme.px(330))
         self.tree.column("status", width=theme.px(130), anchor="center")
         self.tree.pack(fill="both", expand=True, pady=8)
-        widgets.Button(row, text="Close", command=self.destroy).pack(side="right")
-        self.use_button = widgets.Button(row, text="Use for lectures", command=self.use)
-        self.use_button.pack(side="right", padx=6)
+        top = ttk.Frame(row)
+        top.pack(fill="x")
         self.download_button = widgets.Button(
-            row, text="Download", style="Accent.TButton", command=self.download
+            top, text="Download", style="Accent.TButton", command=self.download
         )
-        self.download_button.pack(side="right")
+        self.download_button.pack(side="left")
+        self.use_button = widgets.Button(top, text="Use for lectures", command=self.use)
+        self.use_button.pack(side="left", padx=6)
+        self.second_button = widgets.Button(top, text="Add as 2nd language", command=self.add_second)
+        self.second_button.pack(side="left")
+        widgets.Button(row, text="Close", command=self.destroy).pack(side="right", pady=(6, 0))
         self.tree.bind("<Double-1>", lambda _e: self.download())
         self.fill()
         self.bind("<Escape>", lambda _e: self.destroy())
 
     def fill(self, keep: str | None = None):
         keep = keep or self.chosen()
-        using = ocr.get_language()
+        using = ocr.get_languages()
         self.tree.delete(*self.tree.get_children())
         for code, name in ocr.LANGUAGES.items():
             status = "Downloaded" if ocr.is_ready(code) else "Not downloaded"
-            if code == using:
+            if code in using:
                 status += " (in use)"
             self.tree.insert("", "end", iid=code, text=name, values=(status,))
         if keep and self.tree.exists(keep):
@@ -249,9 +261,27 @@ class OcrDialog(tk.Toplevel):
         code = self.chosen()
         if not code:
             return
-        ocr.set_language(code)
-        note = "" if ocr.is_ready(code) else " It will be downloaded the first time it is needed."
-        self.state.configure(text=f"Lectures will be read as: {ocr.LANGUAGES[code]}.{note}")
+        using = [code]  # this language alone
+        ocr.set_languages(using)
+        names = " + ".join(ocr.LANGUAGES[c] for c in using)
+        missing = [ocr.LANGUAGES[c] for c in using if not ocr.is_ready(c)]
+        note = f" {', '.join(missing)} will be downloaded the first time it is needed." if missing else ""
+        self.state.configure(text=f"Lectures will be read as: {names}.{note}")
+        self.fill(code)
+
+    def add_second(self):
+        """Read lectures in two languages at once: the main one stays, this one is added."""
+        code = self.chosen()
+        if not code:
+            return
+        main = ocr.get_languages()[0]
+        if code == main:
+            self.state.configure(text="This is the main language already. Choose another one to add.")
+            return
+        ocr.set_languages([main, code])
+        names = " + ".join(ocr.LANGUAGES[c] for c in (main, code))
+        note = "" if ocr.is_ready(code) else f" {ocr.LANGUAGES[code]} will be downloaded the first time it is needed."
+        self.state.configure(text=f"Lectures will be read as: {names}.{note}")
         self.fill(code)
 
     def download(self):
@@ -348,6 +378,10 @@ class QuizView(ttk.Frame):
 
     def load(self, questions: list):
         self.questions = questions
+        if not questions:
+            self.show_nothing()
+            self.header.configure(text="No quiz this time (Questions was set to 0).")
+            return
         self.restart()
 
     def restart(self):
@@ -465,11 +499,11 @@ class AiPanel(ttk.Frame):
         right = ttk.Frame(main)
         options = ttk.Frame(right)
         options.pack(fill="x", pady=(0, 6))
-        ttk.Label(options, text="Questions").pack(side="left")
+        ttk.Label(options, text="Questions (0 = summary only, faster)").pack(side="left")
         self.count = tk.IntVar(value=ai_study.DEFAULT_QUESTIONS)
         ttk.Spinbox(
             options,
-            from_=ai_study.MIN_QUESTIONS,
+            from_=0,
             to=ai_study.MAX_QUESTIONS,
             textvariable=self.count,
             width=4,
@@ -483,7 +517,7 @@ class AiPanel(ttk.Frame):
         )
 
         ttk.Label(right, text="Lectures").pack(anchor="w")
-        self.picker = LecturePicker(right, height=6)
+        self.picker = LecturePicker(right, height=6, on_change=self.remember)
         self.picker.pack(fill="x", pady=(0, 6))
 
         language_row = ttk.Frame(right)
@@ -506,6 +540,7 @@ class AiPanel(ttk.Frame):
         self.tabs = ttk.Notebook(right)
         self.tabs.pack(fill="both", expand=True)
         summary_frame = ttk.Frame(self.tabs)
+        self.build_ask_row(summary_frame)  # packed at the bottom: questions of your own, under the summary
         self.text = tk.Text(summary_frame, wrap="word", relief="flat", padx=10, pady=8, height=10)
         scroll = ttk.Scrollbar(summary_frame, command=self.text.yview)
         self.text.configure(yscrollcommand=scroll.set, state="disabled")
@@ -534,6 +569,15 @@ class AiPanel(ttk.Frame):
         self.heading_font = bold_font(1)
         self.text.tag_configure("h", font=self.heading_font, spacing1=10, spacing3=2)
         self.text.tag_configure("muted", foreground=p["muted"])
+        self.text.tag_configure("q", font=self.heading_font, spacing1=8)
+        base = tkfont.nametofont("TkDefaultFont")
+        size = abs(base.cget("size"))
+        mono = tkfont.Font(family="Consolas" if "Consolas" in tkfont.families() else "Courier", size=size)
+        italic = base.copy()
+        italic.configure(slant="italic")
+        self.rich_fonts = (bold_font(), bold_font(2), mono, italic)  # keep them alive
+        richtext.configure(self.text, p, base, self.rich_fonts[0], self.rich_fonts[1], mono, italic)
+        self.text.configure(spacing2=2, wrap="word")
         self.quiz.recolor()
 
     # ----- subjects -----
@@ -552,9 +596,14 @@ class AiPanel(ttk.Frame):
                 text=item["name"],
                 values=(item["lectures"], item["announcements"], item["exam"] or ""),
             )
+        last, last_ticks = ai_study.load_last()
         if chosen and self.tree.exists(chosen):
             self.tree.selection_set(chosen)
             self.fill_materials(chosen, pick=keep)  # new downloads show up; ticks stay
+        elif last and self.tree.exists(last):  # first visit since the app started: where you left off
+            self.tree.selection_set(last)
+            self.tree.see(last)
+            self.fill_materials(last, pick=last_ticks)
         elif self.subjects:
             self.tree.selection_set(self.subjects[0]["name"])
         else:
@@ -582,6 +631,12 @@ class AiPanel(ttk.Frame):
             text=f"No lectures or announcements for {name} yet. Sync with school first."
         )
 
+    def remember(self):
+        """Keep the chosen subject and lectures for the next time."""
+        subject = self.current_subject()
+        if subject:
+            ai_study.save_last(subject, self.picker.checked_paths())
+
     def current_subject(self) -> str | None:
         selected = self.tree.selection()
         return selected[0] if selected else None
@@ -599,6 +654,155 @@ class AiPanel(ttk.Frame):
         self.filled_subject = subject
         self.lectures = ai_study.collect(subject).lectures if subject else []
         self.picker.set_lectures(self.lectures, pick or ())
+        self.remember()
+
+    # ----- asking your own questions (under the summary) -----
+
+    def build_ask_row(self, frame):
+        self.chat_history: list[tuple[str, str]] = []
+        self.chat_subject = None
+        self.chat_job = None
+        row = ttk.Frame(frame)
+        row.pack(side="bottom", fill="x", padx=6, pady=6)
+        self.chat_text = tk.StringVar()
+        ttk.Label(row, text="Ask more:").pack(side="left", padx=(0, 6))
+        self.chat_entry = ttk.Entry(row, textvariable=self.chat_text)
+        self.chat_entry.pack(side="left", fill="x", expand=True)
+        self.chat_entry.bind("<Return>", lambda _e: self.send_question())
+        self.chat_send = widgets.Button(row, text="Ask", style="Accent.TButton", command=self.send_question)
+        self.chat_send.pack(side="left", padx=(6, 0))
+        self.chat_stop = widgets.Button(row, text="Stop", style="Danger.TButton", command=self.stop_question)
+        self.chat_clear = widgets.Button(row, text="Clear answers", command=self.clear_chat)
+        self.chat_clear.pack(side="left", padx=(6, 0))
+
+    def text_edit(self, action, follow: bool = False):
+        """Change the summary box (it is read-only the rest of the time).
+
+        The view stays where the reader put it, so scrolling while text is still arriving is
+        smooth. With `follow`, a reader who is at the very bottom keeps following the new text.
+        """
+        text = self.text
+        at_bottom = text.yview()[1] >= 0.999
+        top = text.index("@0,0")
+        text.configure(state="normal")
+        try:
+            action(text)
+        finally:
+            text.configure(state="disabled")
+        if follow and at_bottom:
+            text.see("end")
+        else:
+            text.yview(top)
+
+    def chat_write(self, text: str, tag: str = ""):
+        self.text_edit(lambda t: t.insert("end", text, tag), follow=True)
+
+    def clear_chat(self):
+        """Take the questions and answers away again; the summary stays."""
+        self.stop_question(quiet=True)
+        self.chat_history = []
+        if "chat_start" in self.text.mark_names():
+            self.text_edit(lambda t: t.delete("chat_start", "end-1c"))
+            self.text.mark_unset("chat_start")
+
+    def send_question(self):
+        if self.chat_job is not None:
+            return
+        subject = self.current_subject()
+        question = self.chat_text.get().strip()
+        if not subject:
+            messagebox.showinfo("AI Study", "Choose a subject first.", parent=self)
+            return
+        if not question or not self.ready_to_send():
+            return
+        if subject != self.chat_subject:  # another subject: a fresh conversation
+            self.clear_chat()
+            self.chat_subject = subject
+        lectures = self.chosen_lectures()
+        job = {"stopped": False, "answer": ""}
+        self.chat_job = job
+        self.chat_text.set("")
+        if "chat_start" not in self.text.mark_names():
+            self.text.mark_set("chat_start", "end-1c")
+            self.text.mark_gravity("chat_start", "left")
+        self.chat_write(f"\nYou: {question}\n", "q")
+        self.text.mark_set("answer", "end-1c")
+        self.text.mark_gravity("answer", "left")
+        self.chat_write("...", "muted")
+        self.chat_send.pack_forget()
+        self.chat_stop.pack(side="left", padx=(6, 0), after=self.chat_entry)
+        self.tabs.select(0)
+
+        def report(stage, done=0, total=0):
+            if job["stopped"]:
+                raise ai_study.Cancelled()
+
+        def work():
+            return ai_study.ask_question(
+                subject,
+                question,
+                history=list(self.chat_history),
+                lectures=lectures,
+                complete=self.complete,
+                progress=report,
+                cancel=lambda: job["stopped"],
+                on_text=lambda text: job.update(answer=text),
+            )
+
+        self.watch_answer(job)
+        school_panel.run_in_background(
+            self, work, lambda answer, error: self.answered(job, question, answer, error)
+        )
+
+    def show_answer(self, text: str, tag: str = ""):
+        """Replace what stands after the question (the dots, or the answer so far)."""
+        def put(t):
+            t.delete("answer", "end-1c")
+            if tag:
+                t.insert("end-1c", text, tag)
+            else:
+                richtext.write(t, text)
+
+        self.text_edit(put, follow=True)
+
+    def watch_answer(self, job):
+        """The answer appears while it is being written: show it every moment."""
+        if job is not self.chat_job or not self.winfo_exists():
+            return
+        if job["answer"]:
+            self.show_answer(job["answer"])
+        self.after(150, lambda: self.watch_answer(job))
+
+    def answered(self, job, question, answer, error):
+        if job is not self.chat_job:  # stopped or replaced: drop the answer
+            return
+        self.chat_job = None
+        self.end_chat_wait()
+        if isinstance(error, ai_study.Cancelled):
+            return
+        if error is not None:
+            message = str(error) if isinstance(error, ai_client.AiError) else f"Something went wrong: {error}"
+            self.show_answer(message, "muted")
+            self.chat_write("\n")
+            return
+        self.chat_history.append((question, answer))
+        self.show_answer(answer)
+        self.chat_write("\n")
+
+    def stop_question(self, quiet: bool = False):
+        if self.chat_job is None:
+            return
+        job = self.chat_job
+        job["stopped"] = True
+        self.chat_job = None
+        self.end_chat_wait()
+        if not quiet:
+            self.show_answer((job["answer"] + "\n" if job["answer"] else "") + "(stopped)", "muted")
+            self.chat_write("\n")
+
+    def end_chat_wait(self):
+        self.chat_stop.pack_forget()
+        self.chat_send.pack(side="left", padx=(6, 0), after=self.chat_entry)
 
     # ----- settings -----
 
@@ -614,6 +818,21 @@ class AiPanel(ttk.Frame):
         """Paths of the clicked lectures, or None when nothing is clicked (= all)."""
         return self.picker.checked_paths() or None
 
+    def ready_to_send(self) -> bool:
+        """A key is saved and the user agreed to send lectures to the AI service."""
+        if self.complete is None and not ai_client.ready():
+            messagebox.showinfo("AI Study", "Add your API key first (AI settings).", parent=self)
+            self.open_settings()
+            return False
+        if not ai_study.consent_given():
+            name = ai_client.current().provider.label
+            if not messagebox.askokcancel(
+                "Send to the AI service?", CONSENT_TEXT.format(name=name), parent=self
+            ):
+                return False
+            ai_study.give_consent()
+        return True
+
     def prepare(self):
         if self.busy:
             return
@@ -621,23 +840,14 @@ class AiPanel(ttk.Frame):
         if not subject:
             messagebox.showinfo("AI Study", "Choose a subject first.", parent=self)
             return
-        if self.complete is None and not ai_client.ready():
-            messagebox.showinfo("AI Study", "Add your API key first (AI settings).", parent=self)
-            self.open_settings()
+        if not self.ready_to_send():
             return
-        if not ai_study.consent_given():
-            name = ai_client.current().provider.label
-            if not messagebox.askokcancel(
-                "Send to the AI service?", CONSENT_TEXT.format(name=name), parent=self
-            ):
-                return
-            ai_study.give_consent()
         try:
             count = int(self.count.get())
         except (tk.TclError, ValueError):
             count = ai_study.DEFAULT_QUESTIONS
         lectures = self.chosen_lectures()
-        job = {"text": "Reading the lectures...", "stopped": False}
+        job = {"text": "Reading the lectures...", "stopped": False, "subject": subject}
         self.job = job
 
         def report(stage, done=0, total=0):
@@ -652,6 +862,8 @@ class AiPanel(ttk.Frame):
                 count=count,
                 complete=self.complete,
                 progress=report,
+                cancel=lambda: job["stopped"],
+                on_partial=lambda partial: job.update(partial=partial),
             )
 
         self.set_busy(True)
@@ -662,7 +874,12 @@ class AiPanel(ttk.Frame):
     def watch_progress(self, job):
         if job is self.job and self.busy and self.winfo_exists():
             self.status.configure(text=job["text"])
-            self.after(300, lambda: self.watch_progress(job))
+            partial = job.get("partial")
+            if partial is not None and partial is not job.get("shown"):
+                job["shown"] = partial  # the summary appears while the rest is still being written
+                self.render_summary(job["subject"], partial)
+                self.tabs.select(0)
+            self.after(150, lambda: self.watch_progress(job))
 
     def stop(self):
         """Give up on the current request, for example after choosing the wrong subject.
@@ -700,6 +917,28 @@ class AiPanel(ttk.Frame):
 
     # ----- showing the result -----
 
+    def render_summary(self, subject, result):
+        """Write the summary (all of it, or what has arrived so far) into the box."""
+        def write(text):
+            text.delete("1.0", "end")
+            text.insert("end", f"{subject}\n", "h1")
+            for section in result.summary:
+                richtext.write(text, "### " + section["heading"])
+                for point in section["points"]:
+                    richtext.write(text, "- " + point)
+            if result.key_terms:
+                richtext.write(text, "### Key terms")
+                for term in result.key_terms:
+                    richtext.write(text, f"- **{term['term']}**: {term['meaning']}")
+            if result.from_announcements:
+                richtext.write(text, "### From announcements")
+                for line in result.from_announcements:
+                    richtext.write(text, "- " + line)
+
+        self.text_edit(write)
+        if "chat_start" in self.text.mark_names():
+            self.text.mark_unset("chat_start")
+
     def show_result(self, subject, result):
         bundle = result.bundle
         notes = []
@@ -713,23 +952,8 @@ class AiPanel(ttk.Frame):
                 notes.append("Skipped: " + "; ".join(bundle.skipped))
         notes.append(f"Reading {result.seconds_reading:.0f} s, AI {result.seconds_ai:.0f} s.")
         self.status.configure(text=" ".join(notes))
-        text = self.text
-        text.configure(state="normal")
-        text.delete("1.0", "end")
-        text.insert("end", f"{subject}\n", "h")
-        for section in result.summary:
-            text.insert("end", section["heading"] + "\n", "h")
-            for point in section["points"]:
-                text.insert("end", f"  • {point}\n")
-        if result.key_terms:
-            text.insert("end", "Key terms\n", "h")
-            for term in result.key_terms:
-                text.insert("end", f"  {term['term']}: {term['meaning']}\n")
-        if result.from_announcements:
-            text.insert("end", "From announcements\n", "h")
-            for line in result.from_announcements:
-                text.insert("end", f"  • {line}\n")
-        text.configure(state="disabled")
+        self.chat_history = []  # a new summary starts a new conversation
+        self.render_summary(subject, result)
         self.quiz.load(result.questions)
         self.tabs.select(0)
 

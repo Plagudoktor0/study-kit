@@ -14,6 +14,8 @@ without touching the rest of the app.
 
 import json
 import os
+import queue
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -109,6 +111,10 @@ class AiError(Exception):
 
 class Busy(AiError):
     """The service is overloaded or the limit was reached; trying again later can work."""
+
+
+class Cancelled(Exception):
+    """The user pressed Stop while a question was on its way."""
 
 
 class NoApiKey(AiError):
@@ -305,6 +311,58 @@ def _send(post, url, headers, body, sleep):
     return post(url, headers, body)
 
 
+def _cancellable(post, sleep, cancel):
+    """Wrap `post` and `sleep` so that Stop ends the wait at once.
+
+    A request already sent cannot be called back, so it runs in its own thread and is simply
+    left behind when Stop is pressed; its answer is thrown away.
+    """
+
+    def stoppable_post(url, headers, body):
+        box = {}
+
+        def run():
+            try:
+                box["answer"] = post(url, headers, body)
+            except BaseException as error:  # noqa: BLE001 - handed to the waiting side
+                box["error"] = error
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        while thread.is_alive():
+            thread.join(0.2)
+            if cancel():
+                raise Cancelled()
+        if "error" in box:
+            raise box["error"]
+        return box["answer"]
+
+    def stoppable_sleep(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if cancel():
+                raise Cancelled()
+            sleep(min(0.2, max(0.0, end - time.monotonic())))
+
+    return stoppable_post, stoppable_sleep
+
+
+def _stream_key(config) -> str:
+    return f"{config.provider.key}|{config.base_url}"
+
+
+def _no_stream(config) -> bool:
+    return _stream_key(config) in storage.load()["settings"].get("no_stream", [])
+
+
+def _remember_no_stream(config) -> None:
+    data = storage.load()
+    known = set(data["settings"].get("no_stream", []))
+    known.add(_stream_key(config))
+    data["settings"]["no_stream"] = sorted(known)
+    storage.save(data)
+
+
 def complete(
     system: str,
     user: str,
@@ -312,10 +370,16 @@ def complete(
     max_tokens: int = 6000,
     post=None,
     sleep=time.sleep,
+    cancel=None,
+    on_text=None,
+    stream=None,
 ) -> str:
     """Send one question and return the text of the answer.
 
     `post(url, headers, body)` and `sleep` can be replaced (the tests do this).
+    With `on_text(text_so_far)` the answer is streamed and the callback is called while it is
+    being written (from the thread that called this function); `stream(url, headers, body)`
+    can replace the real network stream.
     """
     config = current()
     provider = config.provider
@@ -329,18 +393,156 @@ def complete(
         raise AiError("Type a model name in AI settings first.")
     build = _anthropic_request if provider.kind == "anthropic" else _openai_request
     url, headers, payload = build(config, key, system, user, model, max_tokens)
-    raw = _send(post or _http_post, url, headers, json.dumps(payload).encode("utf-8"), sleep)
-    read = _anthropic_text if provider.kind == "anthropic" else _openai_text
-    try:
-        text, cut = read(json.loads(raw))
-    except (ValueError, AttributeError, TypeError, KeyError, IndexError):
-        raise AiError("The AI service sent an answer that could not be read.") from None
+    text = None
+    streaming = on_text is not None and (post is None or stream is not None)
+    if streaming and _no_stream(config):
+        streaming = False  # this service did not accept streaming before
+    if streaming:
+        got = {"text": False}
+
+        def note(partial):
+            got["text"] = True
+            on_text(partial)
+
+        payload["stream"] = True
+        body = json.dumps(payload).encode("utf-8")
+        read_event = _anthropic_event if provider.kind == "anthropic" else _openai_event
+        try:
+            text, cut = _streamed(
+                lambda: (stream or _http_stream)(url, headers, body), read_event, note, cancel, sleep
+            )
+            if not text.strip() and not cut:
+                raise AiError("The AI service sent an empty stream.")
+        except (Cancelled, Busy):
+            raise
+        except AiError:
+            if got["text"]:
+                raise  # words already arrived: say what went wrong
+            text = None  # streaming does not work here: ask again, the plain way
+            payload.pop("stream", None)
+    if text is None:
+        post = post or _http_post
+        if cancel:
+            post, sleep = _cancellable(post, sleep, cancel)
+        raw = _send(post, url, headers, json.dumps(payload).encode("utf-8"), sleep)
+        read = _anthropic_text if provider.kind == "anthropic" else _openai_text
+        try:
+            text, cut = read(json.loads(raw))
+        except (ValueError, AttributeError, TypeError, KeyError, IndexError):
+            raise AiError("The AI service sent an answer that could not be read.") from None
+        if streaming and on_text is not None:
+            _remember_no_stream(config)  # the plain request worked, so streaming was the problem
+            on_text(text)
     if cut:
         raise AiError("The answer was cut off. Pick one lecture instead of all of them.")
     text = text.strip()
     if not text:
         raise AiError("The AI service sent an empty answer. Try again.")
     return text
+
+
+# ---------- Streaming: the answer appears while it is being written ----------
+
+
+def _http_stream(url: str, headers: dict, body: bytes):
+    """POST and yield the 'data:' payload of every server-sent event as it arrives."""
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        response = net.urlopen(request, TIMEOUT)
+    except urllib.error.HTTPError as error:
+        message = _http_message(error.code, error.read())
+        busy = error.code == 429 or error.code >= 500
+        raise (Busy if busy else AiError)(message) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise AiError(f"Could not reach the AI service: {net.reason(error)}.") from None
+    with response:
+        for raw in response:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if line.startswith("data:"):
+                yield line[5:].strip()
+
+
+def _anthropic_event(payload: str):
+    """(text, cut) from one event of Claude's stream."""
+    event = json.loads(payload)
+    kind = event.get("type")
+    if kind == "content_block_delta":
+        return event.get("delta", {}).get("text") or "", False
+    if kind == "message_delta":
+        return "", event.get("delta", {}).get("stop_reason") == "max_tokens"
+    if kind == "error":
+        error = event.get("error", {})
+        busy = error.get("type") in ("overloaded_error", "rate_limit_error")
+        raise (Busy if busy else AiError)(error.get("message") or "The AI service reported an error.")
+    return "", False
+
+
+def _openai_event(payload: str):
+    event = json.loads(payload)
+    if isinstance(event.get("error"), dict):
+        raise AiError(event["error"].get("message") or "The AI service reported an error.")
+    choices = event.get("choices") or [{}]
+    choice = choices[0]
+    text = (choice.get("delta") or {}).get("content") or ""
+    return text, choice.get("finish_reason") == "length"
+
+
+def _streamed(lines_of, read_event, on_text, cancel, sleep) -> tuple[str, bool]:
+    """Run the stream in its own thread so Stop works even before the first word arrives.
+
+    A service that is busy before sending anything is tried again a few times; once words
+    have arrived a failure is reported instead (the text so far is not thrown away silently).
+    """
+    box: queue.Queue = queue.Queue()
+    halt = threading.Event()
+
+    def run():
+        try:
+            for attempt in range(len(RETRY_DELAYS) + 1):
+                got_any = False
+                try:
+                    for payload in lines_of():
+                        if halt.is_set():
+                            return
+                        if payload == "[DONE]":
+                            break
+                        got_any = True
+                        try:
+                            box.put(("event", read_event(payload)))
+                        except ValueError:
+                            continue  # a keep-alive line that is not an event
+                    box.put(("end", None))
+                    return
+                except Busy as error:
+                    if got_any or attempt == len(RETRY_DELAYS):
+                        raise error
+                    waited = 0.0
+                    while waited < RETRY_DELAYS[attempt] and not halt.is_set():
+                        sleep(0.2)
+                        waited += 0.2
+        except BaseException as error:  # noqa: BLE001 - handed to the waiting side
+            box.put(("error", error))
+
+    threading.Thread(target=run, daemon=True).start()
+    text, cut = "", False
+    while True:
+        if cancel and cancel():
+            halt.set()
+            raise Cancelled()
+        try:
+            kind, value = box.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        if kind == "error":
+            raise value
+        if kind == "end":
+            return text, cut
+        piece, was_cut = value
+        cut = cut or was_cut
+        if piece:
+            text += piece
+            if on_text:
+                on_text(text)
 
 
 # ---------- Which models can this key use? ----------

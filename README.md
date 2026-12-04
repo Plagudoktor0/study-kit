@@ -2,7 +2,7 @@
 
 A desktop app for student life. Connect your school's e-learning site once, and study-kit brings in every deadline (to the second), lecture video, quiz, team selection, announcement and lecture file by itself. It also plans exams, merges and splits PDFs, and prepares you for each subject with an AI summary and quiz made from your own lectures. Everything works with a few clicks, no terminal needed. There is also a command-line tool for the same features.
 
-Works on **Windows 10/11** and **macOS** (Apple Silicon).
+Works on **Windows 10/11** and **macOS** (Apple Silicon and Intel).
 
 ![Deadlines with summary cards, dark theme](docs/screenshot-1.jpg)
 
@@ -94,7 +94,7 @@ Your data is stored only on your computer, in `C:\Users\<your name>\.studykit\da
 
 The macOS app is built automatically by GitHub Actions and has not been tested on many Macs yet. If something doesn't work, please [open an issue](https://github.com/Plagudoktor0/study-kit/issues).
 
-1. Download `study-kit-macos.zip` and unzip it.
+1. Download the zip for your Mac and unzip it.
 2. Drag `study-kit.app` into your **Applications** folder.
 3. The first time, **right-click** the app, choose **Open**, then click **Open** again. This is needed because the app isn't signed by Apple.
 4. If macOS says the app is "damaged", open Terminal and run:
@@ -103,7 +103,7 @@ The macOS app is built automatically by GitHub Actions and has not been tested o
    ```
 5. School login works like on Windows: the browser opens your school's login page, then asks to open study-kit. Click **Allow**. Open the app from **Applications** at least once first, so macOS knows it handles the login.
 
-The macOS build is for Apple Silicon Macs (M1 or newer). Your data is stored in `~/.studykit/data.json`, and lecture files in `~/Documents/study-kit lectures`. Reminders appear as macOS notifications (you may need to allow notifications for "Script Editor" in System Settings).
+The workflow builds two zips: `study-kit-macos-apple-silicon.zip` (M1 or newer) and `study-kit-macos-intel.zip` (older Intel Macs). On a Mac, "Start with Mac" (a login item) and "Notify" are both off until you turn them on. Your data is stored in `~/.studykit/data.json`, and lecture files in `~/Documents/study-kit lectures`. Reminders appear as macOS notifications (you may need to allow notifications for "Script Editor" in System Settings).
 
 **If the official Moodle app is installed** on your computer, the browser may hand the login to it instead of study-kit. Close it during the login, or log in with ID and password from the command line (see below).
 

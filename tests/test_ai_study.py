@@ -126,6 +126,11 @@ GOOD_ANSWER = {
 # ---------- what is there for a subject ----------
 
 
+@pytest.fixture(autouse=True)
+def no_top_up(monkeypatch):
+    monkeypatch.setattr(ai_study, "TOP_UP_TRIES", 0)  # one request per test unless a test asks
+
+
 def test_subject_list_counts_and_orders(tmp_path):
     add_lecture(make_text_pdf(tmp_path / "a.pdf", ["x"]), course="Networks")
     add_lecture(make_pptx(tmp_path / "b.pptx", {1: [["y"]]}), course="networks")  # same subject
@@ -437,7 +442,7 @@ def test_the_number_of_questions_is_kept_in_range(tmp_path):
     add_lecture(make_text_pdf(tmp_path / "a.pdf", ["Some lecture text here"]))
     ai = FakeAi()
     ai_study.prepare("Networks", complete=ai, count=500)
-    ai_study.prepare("Networks", complete=ai, count=0)
+    ai_study.prepare("Networks", complete=ai, count=1)
     assert "Write 20 multiple-choice" in ai.calls[0]["user"]
     assert "Write 3 multiple-choice" in ai.calls[1]["user"]
 
@@ -546,3 +551,92 @@ def test_ocr_that_finds_nothing_does_not_erase_short_typed_text(tmp_path, monkey
     extract = ai_study._read_pdf(pdf)
     assert extract.pages[0][1] == "Short title"
     assert extract.ocr_pages == 0
+
+
+def questions_json(start, how_many):
+    return json.dumps(
+        {
+            "summary": [],
+            "key_terms": [],
+            "questions": [
+                {"question": f"Question {i}?", "options": ["a", "b", "c", "d"], "answer": 0, "explanation": "x"}
+                for i in range(start, start + how_many)
+            ],
+        }
+    )
+
+
+def test_missing_questions_are_asked_for_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_study, "TOP_UP_TRIES", 2)
+    add_lecture(make_text_pdf(tmp_path / "a.pdf", ["Some lecture text here"]))
+    replies = [questions_json(1, 5), questions_json(6, 3), questions_json(9, 4)]
+    seen = []
+
+    def ai(system, user, model=None):
+        seen.append(user)
+        return replies[len(seen) - 1]
+
+    result = ai_study.prepare("Networks", complete=ai, count=10)
+    assert len(result.questions) == 10  # 5 + 3 + 2 of the last four
+    assert "Write 5 multiple-choice" in seen[1] and "Question 1?" in seen[1]
+    assert "Write 2 multiple-choice" in seen[2]
+
+
+def test_a_failed_top_up_keeps_what_we_have(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_study, "TOP_UP_TRIES", 2)
+    add_lecture(make_text_pdf(tmp_path / "a.pdf", ["Some lecture text here"]))
+    calls = []
+
+    def ai(system, user, model=None):
+        calls.append(1)
+        if len(calls) == 1:
+            return questions_json(1, 5)
+        raise ai_client.AiError("busy")
+
+    result = ai_study.prepare("Networks", complete=ai, count=10)
+    assert len(result.questions) == 5
+
+
+def test_stop_ends_a_waiting_request_at_once(monkeypatch):
+    import threading
+    import time as _time
+
+    release = threading.Event()
+
+    def slow_post(url, headers, body):
+        release.wait(5)
+        return b"{}"
+
+    ai_client.save_choice("ollama", "m")
+    flag = {"stop": False}
+    threading.Timer(0.3, lambda: flag.update(stop=True)).start()
+    started = _time.monotonic()
+    with pytest.raises(ai_client.Cancelled):
+        ai_client.complete("s", "u", post=slow_post, cancel=lambda: flag["stop"])
+    release.set()
+    assert _time.monotonic() - started < 3
+
+
+def test_zero_questions_means_summary_only_and_no_top_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(ai_study, "TOP_UP_TRIES", 2)
+    add_lecture(make_text_pdf(tmp_path / "a.pdf", ["Some lecture text here"]))
+    ai = FakeAi(json.dumps({"summary": [{"heading": "H", "points": ["p"]}], "key_terms": [], "questions": []}))
+    result = ai_study.prepare("Networks", complete=ai, count=0)
+    assert len(ai.calls) == 1  # nothing was asked for twice
+    assert "Write no quiz" in ai.calls[0]["user"]
+    assert result.questions == [] and result.summary
+
+
+def test_finished_sections_can_be_shown_while_the_answer_is_still_arriving():
+    text = (
+        '{"summary": [{"heading": "TCP", "points": ["reliable", "ordered"]}, '
+        '{"heading": "UDP", "points": ["fast", "no gu'
+    )
+    partial = ai_study.partial_result(text)
+    assert [s["heading"] for s in partial.summary] == ["TCP"]  # UDP is not finished
+    assert partial.summary[0]["points"] == ["reliable", "ordered"]
+    assert ai_study.partial_result('{"summary": [') is None
+    more = text + 'arantee"]}], "key_terms": [{"term": "ACK", "meaning": "acknowledgement"}, {"term": "SY'
+    done = ai_study.partial_result(more)
+    assert [s["heading"] for s in done.summary] == ["TCP", "UDP"]
+    assert done.key_terms == [{"term": "ACK", "meaning": "acknowledgement"}]

@@ -31,6 +31,8 @@ class FakeWeb:
     def __init__(self):
         self.calls = []
         self.logged_in = False
+        self.hide = set()  # event ids the school stops listing (handed in)
+        self.extra = []  # more events
 
     def request(self, url, data=None, headers=None, max_bytes=0):
         self.calls.append(url)
@@ -59,6 +61,7 @@ class FakeWeb:
                 {"id": 6, "name": "Other course", "modulename": "assign", "instance": 4,
                  "course": {"id": 2}, "timesort": now + 86400},
             ]
+            events = [e for e in events + self.extra if e["id"] not in self.hide]
             return ok(json.dumps([{"error": False, "data": {"events": events, "lastid": 6}}]).encode())
         if "course/view.php?id=1" in url:
             return ok(COURSE.encode())
@@ -194,3 +197,73 @@ def test_detect_falls_back_to_web_login():
 def test_make_client_picks_web_for_saved_web_login():
     saved = {"token": moodle.WEB_TOKEN, "site": BASE, "private": ""}
     assert isinstance(moodle.make_client(saved), moodle_web.WebClient)
+
+
+def test_a_handed_in_assignment_is_marked_done(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "lectures_folder", lambda: tmp_path / "lectures")
+    monkeypatch.setattr(sync, "download_images", lambda c: 0)
+    sync.run(client, with_files=False)
+    assert storage.load()["deadlines"][0]["done"] is False
+    client.web.hide.add(5)  # the school stops listing it once it is handed in
+    client._events = None
+    result = sync.run(client, with_files=False)
+    assert storage.load()["deadlines"][0]["done"] is True
+    assert result["deadlines"]["completed"] == 1
+
+
+def test_opening_dates_are_not_deadlines(client):
+    now = int(time.time())
+    client.web.extra = [
+        {"id": 7, "name": "Video opens", "modulename": "resource", "instance": 9, "eventtype": "open",
+         "course": {"id": 1}, "timesort": now + 3600},
+        {"id": 8, "name": "Lecture video", "modulename": "url", "instance": 10, "eventtype": "expectcompletionon",
+         "course": {"id": 1}, "timesort": now + 3600},
+        {"id": 9, "name": "Quiz closes", "modulename": "quiz", "instance": 11, "eventtype": "close",
+         "course": {"id": 1}, "timesort": now + 3600},
+    ]
+    client.site_info()
+    titles = [e["title"] for e in client.action_events(client.courses(7))]
+    assert "Quiz closes" in titles and "Lab 1" in titles
+    assert not any("Video" in t for t in titles)
+
+
+def test_submission_state_from_the_status_class():
+    assert moodle_web.submission_state('<td class="submissionstatussubmitted cell c1">Submitted</td>') is True
+    assert moodle_web.submission_state('<td class="submissionstatusnew cell">No attempt</td>') is False
+    assert moodle_web.submission_state("<p>nothing</p>") is None
+
+
+def test_hiding_a_kind_removes_it_and_keeps_it_out(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "lectures_folder", lambda: tmp_path / "lectures")
+    monkeypatch.setattr(sync, "download_images", lambda c: 0)
+    now = int(time.time())
+    client.web.extra = [
+        {"id": 9, "name": "Watch video", "modulename": "url", "instance": 10, "eventtype": "due",
+         "course": {"id": 1}, "timesort": now + 3600},
+    ]
+    sync.run(client, with_files=False)
+    kinds = {d["kind"] for d in storage.load()["deadlines"]}
+    assert "url" in kinds
+    source = next(d["source"] for d in storage.load()["deadlines"] if d["kind"] == "url")
+    assert sync.hide_kind(source, "url") == 1
+    client._events = None
+    sync.run(client, with_files=False)
+    assert "url" not in {d["kind"] for d in storage.load()["deadlines"]}
+    assert any(d["kind"] == "assignment" for d in storage.load()["deadlines"])
+    sync.show_hidden_kinds()
+    client._events = None
+    sync.run(client, with_files=False)
+    assert "url" in {d["kind"] for d in storage.load()["deadlines"]}
+
+
+def test_period_end_and_later_date():
+    from datetime import datetime
+
+    from studykit import moodle
+
+    text = "<p>Progress check period : 2026-12-04 00:00:00 ~ 2026-12-18 23:59:00</p>"
+    assert moodle.period_end(text) == datetime(2026, 12, 18, 23, 59)
+    assert moodle.period_end("no dates here") is None
+    start = datetime(2026, 12, 4)
+    assert moodle.later_date({"description": text}, start) == datetime(2026, 12, 18, 23, 59)
+    assert moodle.later_date({"description": ""}, start) == start

@@ -91,6 +91,79 @@ def check_finished(client: moodle.Client, found: list[dict], progress=None) -> N
         item["finished"] = client.is_finished(item)
 
 
+def school_of(source: str) -> str:
+    """'moodle:ecampus.kookmin.ac.kr:vod:12' -> 'ecampus.kookmin.ac.kr'."""
+    parts = (source or "").split(":")
+    return parts[1] if len(parts) > 2 and parts[0] in ("moodle", "ics") else ""
+
+
+def hidden_kinds() -> set[str]:
+    return set(storage.load()["settings"].get("hidden_kinds", []))
+
+
+def hide_kind(source: str, kind: str) -> int:
+    """Stop showing this type of item from this school (the user says it is not a deadline).
+
+    Every school enters its data in its own way, so the app cannot know in advance which
+    types are real hand-in dates; the user teaches it once. Returns how many were removed.
+    """
+    school = school_of(source)
+    if not school or not kind:
+        return 0
+    data = storage.load()
+    rules = set(data["settings"].get("hidden_kinds", []))
+    rules.add(f"{school}|{kind}")
+    data["settings"]["hidden_kinds"] = sorted(rules)
+    before = len(data["deadlines"])
+    data["deadlines"] = [
+        d for d in data["deadlines"] if not (school_of(d.get("source", "")) == school and d.get("kind") == kind)
+    ]
+    storage.save(data)
+    return before - len(data["deadlines"])
+
+
+def show_hidden_kinds() -> None:
+    data = storage.load()
+    data["settings"]["hidden_kinds"] = []
+    storage.save(data)
+
+
+def drop_hidden(found: list[dict]) -> list[dict]:
+    rules = hidden_kinds()
+    if not rules:
+        return found
+    return [i for i in found if f"{school_of(i.get('source', ''))}|{i.get('kind', '')}" not in rules]
+
+
+def mark_submitted(client, found: list[dict]) -> int:
+    """Hand-ins that the school no longer lists as waiting are done.
+
+    A school that cannot say what you handed in (web login) lists only the work still
+    waiting for you. A saved assignment or quiz inside the period that list covers, but
+    missing from it, has been handed in (or removed by the teacher).
+    """
+    window = getattr(client, "event_window", None)
+    if not window:
+        return 0
+    present = {item["source"] for item in found}
+    data = storage.load()
+    marked = 0
+    for deadline in data["deadlines"]:
+        source = deadline.get("source") or ""
+        if (
+            source.startswith("moodle:")
+            and deadline.get("kind") in ("assignment", "quiz")
+            and not deadline["done"]
+            and source not in present
+            and window[0] <= datetime.fromisoformat(deadline["due"]).timestamp() <= window[1]
+        ):
+            deadline["done"] = True
+            marked += 1
+    if marked:
+        storage.save(data)
+    return marked
+
+
 def sync_files(client: moodle.Client, files: list[dict], folder: Path, progress=None) -> dict:
     """`progress(text, done, total)` is called before each file."""
     """Download new or changed lecture files and remember where they are."""
@@ -321,11 +394,12 @@ def run(client: moodle.Client, with_files: bool = True, progress=None) -> dict:
     problems = []
     if progress:
         progress("Reading deadlines", 0, 0)
-    found = moodle.all_deadlines(client, courses, problems)
+    found = drop_hidden(moodle.all_deadlines(client, courses, problems))
     check_finished(client, found, progress)
     removed = remove_unfollowed({c["name"] for c in courses})
     result = {"deadlines": sync_deadlines(found), "courses": len(courses), "problems": problems}
     result["deadlines"]["removed"] = removed
+    result["deadlines"]["completed"] += mark_submitted(client, found)
 
     if progress:
         progress("Reading announcements", 0, 0)
@@ -383,7 +457,7 @@ def run_feeds(fetch=None, feeds=None) -> dict:
             found += ical.deadlines_from(fetch(link))
         except ical.FeedError as error:
             problems.append(f"calendar {ical.describe(link)}: {error}")
-    result = {"deadlines": sync_deadlines(found), "problems": problems, "feeds": len(feeds)}
+    result = {"deadlines": sync_deadlines(drop_hidden(found)), "problems": problems, "feeds": len(feeds)}
     data = storage.load()
     data["settings"]["last_sync"] = datetime.now().isoformat(timespec="seconds")
     storage.save(data)

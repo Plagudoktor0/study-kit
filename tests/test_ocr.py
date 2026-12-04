@@ -252,3 +252,47 @@ def test_a_failed_download_is_not_marked_ready_and_says_why(monkeypatch):
     with pytest.raises(ocr.OcrError, match="internet"):
         ocr.download("ar")
     assert not ocr.is_ready("ar")
+
+
+# ---------- two languages at once ----------
+
+
+def test_two_languages_keep_both_the_english_and_the_korean_lines():
+    english = [((0, 0, 200, 20), "Transport layer", 0.95), ((0, 40, 200, 60), "?? ??", 0.30)]
+    korean = [((0, 40, 200, 60), "전송 계층", 0.92), ((0, 0, 200, 20), "Tr@nsp0rt 1ayer", 0.40)]
+    assert ocr.merge_lines([english, korean]) == "Transport layer\n전송 계층"
+
+
+def test_lines_come_back_top_to_bottom_then_left_to_right():
+    lines = [((300, 0, 400, 20), "right", 0.9), ((0, 100, 90, 120), "below", 0.9), ((0, 0, 90, 20), "left", 0.9)]
+    assert ocr.merge_lines([lines]) == "left\nright\nbelow"
+
+
+def test_up_to_two_languages_can_be_chosen(tmp_path, monkeypatch):
+    monkeypatch.setenv("STUDYKIT_DATA", str(tmp_path / "data.json"))
+    assert ocr.get_languages() == [ocr.DEFAULT_LANGUAGE]
+    ocr.set_languages(["en", "ko"])
+    assert ocr.get_languages() == ["en", "ko"] and ocr.get_language() == "en"
+    ocr.set_languages(["ko", "en", "ru"])
+    assert ocr.get_languages() == ["ko", "en"]
+    with pytest.raises(ocr.OcrError):
+        ocr.set_languages(["xx"])
+
+
+def test_adaptive_tries_other_downloaded_languages_when_unsure(monkeypatch):
+    box = ((0, 0), (100, 0), (100, 10), (0, 10))
+    calls = []
+
+    def fake_lines(image, lang):
+        calls.append(lang)
+        return [((0, 0, 100, 10), f"text-{lang}", 0.3 if lang == "en" else 0.95)]
+
+    monkeypatch.setattr(ocr, "_lines", fake_lines)
+    monkeypatch.setattr(ocr, "is_ready", lambda lang: lang in ("en", "ko"))
+    monkeypatch.setattr(ocr, "is_auto", lambda: True)
+    assert ocr.recognize_adaptive(object(), ["en"]) == "text-ko"
+    assert calls == ["en", "ko"]
+    calls.clear()
+    monkeypatch.setattr(ocr, "is_auto", lambda: False)
+    monkeypatch.setattr(ocr, "recognize_many", lambda image, langs: "plain")
+    assert ocr.recognize_adaptive(object(), ["en"]) == "plain"

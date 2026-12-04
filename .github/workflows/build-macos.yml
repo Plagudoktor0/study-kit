@@ -10,7 +10,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest # Apple Silicon
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest # Apple Silicon (M1 and newer)
+            name: apple-silicon
+          - runner: macos-15-intel # Intel Macs
+            name: intel
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,14 +45,14 @@ jobs:
           # changing Info.plist breaks PyInstaller's signature: sign again (ad hoc)
           codesign --force --deep --sign - dist/study-kit.app
           codesign --verify --deep dist/study-kit.app
-      - run: ditto -c -k --keepParent dist/study-kit.app dist/study-kit-macos.zip
+      - run: ditto -c -k --keepParent dist/study-kit.app dist/study-kit-macos-${{ matrix.name }}.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: study-kit-macos
-          path: dist/study-kit-macos.zip
+          name: study-kit-macos-${{ matrix.name }}
+          path: dist/study-kit-macos-${{ matrix.name }}.zip
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          files: dist/study-kit-macos.zip
+          files: dist/study-kit-macos-${{ matrix.name }}.zip
           generate_release_notes: true

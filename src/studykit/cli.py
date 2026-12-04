@@ -469,6 +469,36 @@ def school_calendar(
         fail(str(error))
 
 
+@school_app.command("raw")
+def school_raw(text: str):
+    """Show everything the school sends about items whose name contains TEXT (to find why a date is wrong)."""
+    client = school_client()
+    if not hasattr(client, "contents"):
+        fail("This login mode cannot show raw items.")
+    try:
+        info = client.site_info()
+        courses = [c for c in client.courses(info["userid"]) if c["current"]] or []
+        for course in courses:
+            for section, module in client.modules(course["id"]):
+                if text.lower() in (module.get("name") or "").lower():
+                    keep = {k: module.get(k) for k in ("id", "modname", "instance", "dates", "description", "completiondata")}
+                    console.print(f"[bold]{course['name']}[/bold] / {section}")
+                    console.print(keep)
+        now = datetime.now()
+        answer = client.call(
+            "core_calendar_get_calendar_events",
+            events={"courseids": [c["id"] for c in courses]},
+            options={"userevents": 0, "siteevents": 0,
+                     "timestart": int(now.timestamp()) - 200 * 86400,
+                     "timeend": int(now.timestamp()) + 200 * 86400},
+        )
+        for event in answer.get("events", []):
+            if text.lower() in (event.get("name") or "").lower():
+                console.print({k: event.get(k) for k in ("name", "modulename", "instance", "eventtype", "timestart", "timeduration")})
+    except moodle.MoodleError as error:
+        fail(str(error))
+
+
 @school_app.command("check")
 def school_check():
     """Show what study-kit can read from the school site. Changes nothing."""

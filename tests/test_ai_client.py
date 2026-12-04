@@ -279,3 +279,138 @@ def test_other_errors_are_not_retried(keyring, data_file):
     with pytest.raises(ai_client.AiError):
         ai_client.complete("s", "u", post=post, sleep=lambda s: None)
     assert calls == [1]
+
+
+# ---------- streaming ----------
+
+
+def claude_events(*pieces, stop="end_turn"):
+    lines = [json.dumps({"type": "content_block_delta", "delta": {"type": "text_delta", "text": p}}) for p in pieces]
+    lines.append(json.dumps({"type": "message_delta", "delta": {"stop_reason": stop}}))
+    return lines
+
+
+def test_claude_answer_is_streamed_piece_by_piece(data_file, keyring):
+    ai_client.save_key("k")
+    seen, sent = [], []
+
+    def stream(url, headers, body):
+        sent.append(json.loads(body))
+        yield from claude_events("Hel", "lo ", "world")
+
+    text = ai_client.complete("s", "u", on_text=seen.append, stream=stream)
+    assert text == "Hello world"
+    assert seen == ["Hel", "Hello ", "Hello world"]
+    assert sent[0]["stream"] is True
+
+
+def test_openai_style_answer_is_streamed(keyring, data_file):
+    ai_client.save_choice("ollama", "m")
+    seen = []
+
+    def stream(url, headers, body):
+        for piece in ("A", "B"):
+            yield json.dumps({"choices": [{"delta": {"content": piece}}]})
+        yield json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+        yield "[DONE]"
+
+    assert ai_client.complete("s", "u", on_text=seen.append, stream=stream) == "AB"
+    assert seen[-1] == "AB"
+
+
+def test_a_streamed_answer_that_was_cut_off_is_an_error(data_file, keyring):
+    ai_client.save_key("k")
+    with pytest.raises(ai_client.AiError, match="cut off"):
+        ai_client.complete(
+            "s", "u", on_text=lambda t: None, stream=lambda *a: iter(claude_events("part", stop="max_tokens"))
+        )
+
+
+def test_a_busy_service_is_tried_again_before_any_word_arrived(data_file, keyring, monkeypatch):
+    ai_client.save_key("k")
+    monkeypatch.setattr(ai_client, "RETRY_DELAYS", (0.2, 0.2))
+    tries = []
+
+    def stream(url, headers, body):
+        tries.append(1)
+        if len(tries) < 3:
+            raise ai_client.Busy("busy")
+        yield from claude_events("ok")
+
+    assert ai_client.complete("s", "u", on_text=lambda t: None, stream=stream, sleep=lambda s: None) == "ok"
+    assert len(tries) == 3
+
+
+def test_a_service_error_event_is_reported(data_file, keyring):
+    ai_client.save_key("k")
+
+    def stream(url, headers, body):
+        yield json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "bad model"}})
+
+    def plain(url, headers, body):  # the plain request fails the same way, and that is what is reported
+        raise ai_client.AiError("bad model")
+
+    with pytest.raises(ai_client.AiError, match="bad model"):
+        ai_client.complete("s", "u", on_text=lambda t: None, stream=stream, post=plain)
+
+
+def test_stop_ends_a_stream_that_has_not_started(data_file, keyring):
+    import threading
+    import time
+
+    ai_client.save_key("k")
+    release = threading.Event()
+
+    def stream(url, headers, body):
+        release.wait(5)
+        yield from claude_events("late")
+
+    flag = {"stop": False}
+    threading.Timer(0.3, lambda: flag.update(stop=True)).start()
+    started = time.monotonic()
+    with pytest.raises(ai_client.Cancelled):
+        ai_client.complete("s", "u", on_text=lambda t: None, stream=stream, cancel=lambda: flag["stop"])
+    release.set()
+    assert time.monotonic() - started < 3
+
+
+def test_a_service_without_streaming_gets_the_plain_request_and_is_remembered(data_file, keyring):
+    ai_client.save_key("k")
+    seen, plain = [], []
+
+    def bad_stream(url, headers, body):
+        raise ai_client.AiError("this endpoint does not support stream")
+        yield  # pragma: no cover
+
+    def post(url, headers, body):
+        plain.append(json.loads(body))
+        return answer("whole answer")
+
+    assert ai_client.complete("s", "u", on_text=seen.append, stream=bad_stream, post=post) == "whole answer"
+    assert seen == ["whole answer"] and "stream" not in plain[0]
+    # next time the stream is not tried at all
+    def never(url, headers, body):
+        raise AssertionError("stream tried again")
+        yield  # pragma: no cover
+
+    again = ai_client.complete("s", "u", on_text=seen.append, stream=never, post=post)
+    assert again == "whole answer"
+
+
+def test_an_empty_stream_falls_back_too(data_file, keyring):
+    ai_client.save_key("k")
+    text = ai_client.complete(
+        "s", "u", on_text=lambda t: None, stream=lambda *a: iter(["not json at all"]), post=lambda *a: answer("plain")
+    )
+    assert text == "plain"
+
+
+def test_an_error_after_words_arrived_is_not_hidden_by_the_fallback(data_file, keyring):
+    ai_client.save_key("k")
+
+    def broken(url, headers, body):
+        yield from claude_events("some words")[:1]
+        raise ai_client.AiError("connection lost")
+
+    with pytest.raises(ai_client.AiError, match="connection lost"):
+        ai_client.complete("s", "u", on_text=lambda t: None, stream=broken, post=lambda *a: answer("plain"))

@@ -26,7 +26,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from studykit import net
@@ -519,11 +519,15 @@ class Client:
             if module and event_type not in DUE_EVENT_TYPES:
                 continue
             due = from_timestamp(event.get("timestart"))
+            if due is not None and (event.get("timeduration") or 0) > 0:
+                due = due + timedelta(seconds=int(event["timeduration"]))  # the end of the span
             course_id = event.get("courseid")
             if due is None or course_id not in names:
                 continue
             if module:
                 key = self.source(module, event.get("instance"))
+                if key in result and result[key]["due"] >= due:
+                    continue  # an item with several dates: the last one is the deadline
                 if course_id not in completion:
                     completion[course_id] = self.completion(course_id)
                 finished = completion[course_id].get((module, event.get("instance")))
@@ -544,6 +548,8 @@ class Client:
             for suffix in (" is due", " closes", " 마감", " 종료"):  # Moodle adds these
                 if title.endswith(suffix):
                     title = title[: -len(suffix)].strip()
+            if module:
+                due = self.latest_date(course_id, module, event.get("instance"), due)
             result[key] = {
                 "source": key,
                 "kind": kind_label(module, event_type),
@@ -555,6 +561,20 @@ class Client:
                 "finished": finished,
             }
         return list(result.values())
+
+    def latest_date(self, course_id, module: str, instance, due: datetime) -> datetime:
+        """Some items show a period ("Progress check period: 12-04 ~ 12-18") and the calendar
+        only knows its start. If the course page says the period ends later, that is the
+        deadline."""
+        try:
+            for _, item in self.modules(course_id):
+                if item.get("modname") == module and item.get("instance") == instance:
+                    return later_date(item, due)
+        except LoginExpired:
+            raise
+        except MoodleError:
+            pass
+        return due
 
     def completion(self, course_id) -> dict:
         """{(module, instance): True/False} for activities whose completion is tracked."""
@@ -1081,6 +1101,34 @@ def page_due(module: dict) -> datetime | None:
 # ---------- Reading web pages (boards) ----------
 
 DATE = re.compile(r"(20\d\d)[-./](\d{1,2})[-./](\d{1,2})(?:\.?\s+(\d{1,2}):(\d{2}))?")
+PERIOD = re.compile(
+    r"(20\d\d[-./]\d{1,2}[-./]\d{1,2}(?:\.?\s+\d{1,2}:\d{2}(?::\d{2})?)?)\s*(?:~|–|—|-|to)\s*"
+    r"(20\d\d[-./]\d{1,2}[-./]\d{1,2}(?:\.?\s+\d{1,2}:\d{2}(?::\d{2})?)?)"
+)
+
+
+def period_end(text: str) -> datetime | None:
+    """The end of the first 'start ~ end' date range in a text, if there is one."""
+    found = PERIOD.search(strip_tags(text or ""))
+    if not found:
+        return None
+    match = DATE.search(found.group(2))
+    if not match:
+        return None
+    year, month, day, hour, minute = match.groups()
+    try:
+        return datetime(int(year), int(month), int(day), int(hour or 23), int(minute or 59))
+    except ValueError:
+        return None
+
+
+def later_date(module: dict, due: datetime) -> datetime:
+    """The latest of: `due`, the course page's closing date, the end of a period in the text."""
+    best = due
+    for candidate in (page_due(module), period_end(module.get("description", ""))):
+        if candidate is not None and candidate > best:
+            best = candidate
+    return best
 
 
 def strip_tags(fragment: str) -> str:

@@ -68,3 +68,13 @@ def test_failed_send_is_not_marked_as_notified():
     deadlines.add_deadline("A", "", date(2026, 11, 24))
     assert reminders.check_and_notify(lambda t, m: False, TODAY) is False
     assert reminders.check_and_notify(lambda t, m: True, TODAY) is True
+
+
+def test_reminders_default_off_on_mac_on_elsewhere(monkeypatch):
+    monkeypatch.setattr(reminders.sys, "platform", "darwin")
+    assert reminders.is_enabled() is False
+    monkeypatch.setattr(reminders.sys, "platform", "win32")
+    assert reminders.is_enabled() is True
+    reminders.set_enabled(True)
+    monkeypatch.setattr(reminders.sys, "platform", "darwin")
+    assert reminders.is_enabled() is True

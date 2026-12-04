@@ -357,6 +357,7 @@ class App(tk.Tk):
         file_menu.add_command(label="School account...", command=self.open_school)
         file_menu.add_command(label="Calendar links (any school)...", command=self.open_calendar_links)
         file_menu.add_command(label="Choose courses...", command=self.choose_courses)
+        file_menu.add_command(label="Show hidden item types", command=self.show_hidden_kinds)
         file_menu.add_command(label="Sync with school now", command=self.sync_now)
         file_menu.add_command(label="Open lectures folder", command=lambda: self.open_lectures(""))
 
@@ -404,6 +405,8 @@ class App(tk.Tk):
         menu = tk.Menu(self, tearoff=False)
         label = f"Open lectures: {subject}" if subject else "Open lectures folder"
         menu.add_command(label=label, command=lambda: self.open_lectures(subject))
+        if subject:
+            menu.add_command(label=f"Study with AI: {subject}", command=lambda: self.study_subject(subject))
         if kind == "deadline":
             item = self.find_deadline(int(values[0]))
             if item and item.get("url"):
@@ -411,6 +414,12 @@ class App(tk.Tk):
                 label = "Watch video" if kind == "Video" else f"Open {kind.lower() or 'item'}"
                 menu.add_command(
                     label=f"{label} on school site", command=lambda: webbrowser.open(item["url"])
+                )
+            if item and item.get("kind") and sync.school_of(item.get("source", "")):
+                shown = moodle.display_kind(item["kind"]) or item["kind"]
+                menu.add_command(
+                    label=f'Not a deadline: hide all "{shown}" items',
+                    command=lambda: self.hide_kind(item),
                 )
             menu.add_separator()
             menu.add_command(label="Edit...", command=lambda: self.edit_deadline(item))
@@ -735,7 +744,7 @@ class App(tk.Tk):
             self.autostart_var = tk.BooleanVar(value=autostart.is_enabled())
             ttk.Checkbutton(
                 bar,
-                text="Start with Windows",
+                text=autostart.label(),
                 variable=self.autostart_var,
                 command=self.toggle_autostart,
             ).pack(side="right", padx=10)
@@ -781,6 +790,9 @@ class App(tk.Tk):
 
     def toggle_notify(self):
         reminders.set_enabled(self.notify_var.get())
+        if self.notify_var.get() and sys.platform == "darwin":
+            # show one now, so the Mac asks for permission straight away
+            notifier.send("study-kit", "Reminders are on.")
 
     def check_reminders(self):
         reminders.check_and_notify(notifier.send)
@@ -961,6 +973,8 @@ class App(tk.Tk):
         plan_scroll.pack(side="right", fill="y")
         self.plan_tree.pack(side="left", fill="both", expand=True)
         self.plan_tree.bind("<Double-1>", lambda event: self.study_selected_exam())
+        self.plan_tree.bind("<<TreeviewSelect>>", self.remember_day)
+        self.picked_day = None  # (exam id, plan row): the day last clicked
         self.plan_days: dict[str, list] = {}  # plan row -> lecture files of that day
 
         bar = ttk.Frame(self.exams_tab)
@@ -1173,6 +1187,27 @@ class App(tk.Tk):
             return None
         return int(self.exam_tree.item(selection[0], "values")[0])
 
+    def hide_kind(self, item):
+        shown = moodle.display_kind(item["kind"]) or item["kind"]
+        if not messagebox.askyesno(
+            "Hide this type?",
+            f'Hide all "{shown}" items from this school, now and in the future?\n'
+            "(File > Show hidden item types brings them back.)",
+            parent=self,
+        ):
+            return
+        sync.hide_kind(item["source"], item["kind"])
+        self.refresh()
+
+    def show_hidden_kinds(self):
+        sync.show_hidden_kinds()
+        messagebox.showinfo("Hidden types", "Hidden types are shown again after the next sync.", parent=self)
+
+    def study_subject(self, subject: str):
+        """Open AI Study with this subject already chosen."""
+        self.notebook.select(self.ai_tab)
+        self.ai_tab.choose_subject(subject)
+
     def study_selected_exam(self):
         """Open AI Study with the exam's subject, and the lectures of the selected day (or of the
         whole exam when no day is selected) already picked."""
@@ -1186,6 +1221,8 @@ class App(tk.Tk):
         day = self.plan_tree.selection()
         if day and day[0] in self.plan_days:  # a day of the plan is selected: just its lectures
             lectures = self.plan_days[day[0]]
+        elif self.picked_day and self.picked_day[0] == exam_id and self.picked_day[1] in self.plan_days:
+            lectures = self.plan_days[self.picked_day[1]]  # the day you clicked last
         self.notebook.select(self.ai_tab)
         self.ai_tab.choose_subject(exam["subject"], lectures)
 
@@ -1200,23 +1237,31 @@ class App(tk.Tk):
         self.refresh_announcements()
 
     def refresh_exams(self):
+        keep = self.selected_exam_id()  # a sync or an edit rebuilds the list: keep your choice
         for row in self.exam_tree.get_children():
             self.exam_tree.delete(row)
         today = date.today()
         for exam in exams.list_exams():
             left, tag = timeleft.exam_label(timeleft.days_until(exam["date"], today))
             tags = (tag,) if tag else ()
-            self.exam_tree.insert(
+            row = self.exam_tree.insert(
                 "",
                 "end",
                 values=(exam["id"], exam["date"], left, exam["subject"], len(exams.plan_items(exam))),
                 tags=tags,
             )
+            if exam["id"] == keep:
+                self.exam_tree.selection_set(row)
         if self.exam_tree.get_children():
             self.exam_empty_label.place_forget()
         else:
             self.exam_empty_label.place(relx=0.5, rely=0.5, anchor="center")
         self.show_plan()
+
+    def remember_day(self, _event=None):
+        row = self.plan_tree.selection()
+        if row and row[0] in self.plan_days:
+            self.picked_day = (self.selected_exam_id(), row[0])
 
     def set_plan_text(self, text):
         """Show a message instead of a plan."""
@@ -1250,6 +1295,8 @@ class App(tk.Tk):
                 self.plan_tree.insert(
                     "", "end", iid="exam", values=(exam_date.strftime("%a %d %b"), "EXAM")
                 )
+                if self.picked_day and self.picked_day[0] == exam_id and self.picked_day[1] in self.plan_days:
+                    self.plan_tree.selection_set(self.picked_day[1])  # the plan was redrawn: keep the day
                 return
 
 

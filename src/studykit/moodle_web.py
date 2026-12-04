@@ -30,6 +30,10 @@ from studykit.moodle import (
 )
 
 MAX_FILE_BYTES = 150_000_000
+# Moodle event types that are not a date to hand something in: the day an activity opens
+# (for example when a video is added), the date a teacher is expected to finish grading, and
+# the "expected completion" date of a lecture video or page.
+NOT_DEADLINES = {"open", "gradingdue", "expectcompletionon"}
 NEWS_NAME = re.compile(
     r"announce|news|notice|объявл|новост|хабарландыр|жаңалық|хабар|공지|jarnama", re.IGNORECASE
 )
@@ -91,6 +95,15 @@ def log_in(site: str, username: str, password: str, session: WebSession | None =
     return session
 
 
+def submission_state(page: str) -> bool | None:
+    """True when the assignment page says it was submitted, False when it says it was not."""
+    if re.search(r'class="[^"]*\bsubmissionstatussubmitted\b', page):
+        return True
+    if re.search(r'class="[^"]*\bsubmissionstatus(?:new|draft|reopened)\b', page):
+        return False
+    return None
+
+
 def file_name(final: str, disposition: str, content_type: str) -> str:
     found = re.search(r"filename\*=(?:UTF-8'')?([^;]+)", disposition, re.IGNORECASE)
     if found:
@@ -113,6 +126,7 @@ class WebClient(moodle.Client):
         self.web = web or WebSession.restore(base_url)
         self.sesskey = ""
         self._events = None
+        self.event_window = None  # (from, to) time stamps the school's list covered, when all of it was read
         self._course_pages = {}
 
     # ----- pages -----
@@ -238,6 +252,8 @@ class WebClient(moodle.Client):
                     break
                 after = answer["lastid"]
             self._events = events
+            if len(events) < 8 * 50:  # the whole list was read, so a missing item is really gone
+                self.event_window = (now - 14 * 86400, now + 240 * 86400)
         names = {c["id"]: c["name"] for c in courses}
         result = []
         for event in self._events:
@@ -247,6 +263,8 @@ class WebClient(moodle.Client):
             due = from_timestamp(event.get("timesort"))
             if due is None:
                 continue
+            if (event.get("eventtype") or "") in NOT_DEADLINES:
+                continue  # when something opens, or is expected to be done: not a hand-in date
             module = event.get("modulename") or "event"
             result.append(
                 {
@@ -275,7 +293,17 @@ class WebClient(moodle.Client):
         return []
 
     def is_finished(self, item):
-        return None  # the school's own list already hides what you handed in
+        """Read the assignment's own page: Moodle marks the submission status with a CSS class
+        (the same on every site and language). When the page does not say, sync falls back on
+        the school's list, which stops showing work that was handed in."""
+        if item.get("kind") != "assignment" or not item.get("url"):
+            return None
+        try:
+            return submission_state(self.page(item["url"]))
+        except LoginExpired:
+            raise
+        except MoodleError:
+            return None
 
     def notice_boards(self, course):
         return []

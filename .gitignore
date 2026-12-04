@@ -224,3 +224,7 @@ __marimo__/
 demo.json
 prof.out
 prof.out
+backup.json
+before-reset.json
+study.ics
+*.whl

@@ -1,10 +1,11 @@
 import gc
 import json
+import time
 import tkinter as tk
 
 import pytest
 
-from studykit import ai_panel, ai_study, widgets
+from studykit import ai_client, ai_panel, ai_study, widgets
 from test_ai_study import GOOD_ANSWER, add_announcement, add_lecture, make_text_pdf
 
 
@@ -30,6 +31,11 @@ def wait(root, panel):
         root.after(50)
         root.update()
     raise AssertionError("never finished")
+
+
+@pytest.fixture(autouse=True)
+def no_top_up(monkeypatch):
+    monkeypatch.setattr(ai_study, "TOP_UP_TRIES", 0)  # one request per test unless a test asks
 
 
 def test_click_a_subject_and_prepare(root, tmp_path, monkeypatch):
@@ -162,6 +168,13 @@ def test_ocr_dialog_lists_languages_and_remembers_the_choice(root, monkeypatch):
     dialog.use()
     assert ocr.get_language() == "ru"
     assert "(in use)" in dialog.tree.set("ru", "status")
+    dialog.tree.selection_set("ko")
+    dialog.add_second()  # Russian stays the main language, Korean is added
+    assert ocr.get_languages() == ["ru", "ko"]
+    assert "(in use)" in dialog.tree.set("ko", "status") and "(in use)" in dialog.tree.set("ru", "status")
+    dialog.tree.selection_set("ru")
+    dialog.use()  # one language again
+    assert ocr.get_languages() == ["ru"]
     dialog.tree.selection_set("ar")
     dialog.download()
     for _ in range(40):
@@ -244,3 +257,122 @@ def test_ticks_stay_when_the_subject_list_is_reloaded(root, tmp_path):
     panel.refresh()
     root.update()
     assert panel.chosen_lectures() == [panel.picker.records[1]["path"]]
+
+
+def test_the_chosen_subject_and_lectures_are_remembered(root, tmp_path):
+    first = add_lecture(make_text_pdf(tmp_path / "a.pdf", ["Text of the first lecture, long enough"]), course="Networks")
+    second = add_lecture(make_text_pdf(tmp_path / "b.pdf", ["Text of the second lecture, long enough"]), course="Networks")
+    add_lecture(make_text_pdf(tmp_path / "c.pdf", ["Text of another course, long enough"]), course="Algorithms")
+    panel = ai_panel.AiPanel(root)
+    panel.refresh()
+    panel.tree.selection_set("Networks")
+    root.update()
+    panel.picker.toggle(panel.picker.records[1]["path"])
+    assert ai_study.load_last()[0] == "Networks"
+    root.update()
+    reopened = ai_panel.AiPanel(root)  # like starting the app again
+    reopened.refresh()
+    assert reopened.current_subject() == "Networks"
+    assert len(reopened.chosen_lectures()) == 1
+
+
+def test_ask_your_own_question_and_follow_up(root, tmp_path):
+    add_lecture(make_text_pdf(tmp_path / "a.pdf", ["TCP uses a three way handshake to open a connection"]), course="Networks")
+    ai_study.give_consent()
+    panel = ai_panel.AiPanel(root)
+    seen = []
+
+    def fake(system, user, model=None):
+        seen.append((system, user))
+        return f"Answer number {len(seen)}"
+
+    panel.complete = fake
+    panel.refresh()
+    root.update()
+    panel.chat_text.set("What is a handshake?")
+    panel.send_question()
+    wait_chat(root, panel)
+    log = panel.text.get("1.0", "end")
+    assert "You: What is a handshake?" in log and "Answer number 1" in log
+    assert "three way handshake" in seen[0][1] and "only then add general knowledge" in seen[0][0]
+    panel.chat_text.set("And why three steps?")
+    panel.send_question()
+    wait_chat(root, panel)
+    assert "What is a handshake?" in seen[1][1] and "Answer number 1" in seen[1][1]  # the earlier turn is sent along
+    assert "Answer number 2" in panel.text.get("1.0", "end")
+    assert "..." not in panel.text.get("1.0", "end")
+    panel.clear_chat()
+    assert panel.text.get("1.0", "end").strip() == "" and panel.chat_history == []
+
+
+def test_a_chat_error_is_shown_and_not_remembered(root, tmp_path):
+    add_lecture(make_text_pdf(tmp_path / "a.pdf", ["Some lecture text long enough to read"]), course="Networks")
+    ai_study.give_consent()
+    panel = ai_panel.AiPanel(root)
+
+    def broken(system, user, model=None):
+        raise ai_client.AiError("The request limit was reached.")
+
+    panel.complete = broken
+    panel.refresh()
+    root.update()
+    panel.chat_text.set("Hello?")
+    panel.send_question()
+    wait_chat(root, panel)
+    assert "request limit" in panel.text.get("1.0", "end")
+    assert panel.chat_history == []
+
+
+def wait_chat(root, panel, seconds=10):
+    end = time.time() + seconds
+    while panel.chat_job is not None and time.time() < end:
+        root.update()
+        time.sleep(0.02)
+    root.update()
+    assert panel.chat_job is None, "the answer never arrived"
+
+
+def test_chat_answers_stay_under_the_summary_and_a_new_summary_clears_them(root, tmp_path):
+    add_lecture(make_text_pdf(tmp_path / "a.pdf", ["TCP uses a three way handshake to open a connection"]), course="Networks")
+    ai_study.give_consent()
+    panel = ai_panel.AiPanel(root)
+    panel.complete = lambda system, user, model=None: json.dumps(GOOD_ANSWER) if "multiple-choice" in user else "A chat answer"
+    panel.refresh()
+    root.update()
+    panel.prepare()
+    wait(root, panel)
+    summary = panel.text.get("1.0", "end")
+    assert "TCP is reliable." in summary
+    panel.chat_text.set("Explain more")
+    panel.send_question()
+    wait_chat(root, panel)
+    both = panel.text.get("1.0", "end")
+    assert both.startswith(summary.strip()[:20]) and both.index("TCP is reliable.") < both.index("You: Explain more") < both.index("A chat answer")
+    panel.clear_chat()  # only the answers go
+    assert panel.text.get("1.0", "end").strip() == summary.strip()
+
+
+def test_an_unfinished_summary_is_shown_while_the_rest_is_written(root):
+    panel = ai_panel.AiPanel(root)
+    partial = ai_study.partial_result('{"summary": [{"heading": "TCP", "points": ["reliable"]}, {"heading": "UD')
+    panel.render_summary("Networks", partial)
+    shown = panel.text.get("1.0", "end")
+    assert "TCP" in shown and "reliable" in shown and "UD" not in shown
+
+
+def test_scroll_position_stays_while_text_arrives(root):
+    from studykit import richtext
+
+    panel = ai_panel.AiPanel(root)
+    panel.pack(fill="both", expand=True)
+    root.update()
+    panel.text_edit(lambda t: richtext.write(t, "\n".join(f"line {i}" for i in range(200))))
+    panel.text.yview_moveto(0.4)
+    root.update()
+    top = panel.text.index("@0,0")
+    panel.text.mark_set("answer", "end-1c")
+    panel.text.mark_gravity("answer", "left")
+    for n in range(1, 4):
+        panel.show_answer("**word** " * (20 * n))
+        root.update()
+    assert panel.text.index("@0,0") == top

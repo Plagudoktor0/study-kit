@@ -1,10 +1,16 @@
+import sys
 from datetime import date
 
 from studykit import deadlines, storage, timeleft
 
 
+def default_enabled() -> bool:
+    """Reminders start on for Windows users, and off on a Mac (the user turns them on)."""
+    return sys.platform != "darwin"
+
+
 def is_enabled() -> bool:
-    return storage.load()["settings"].get("notifications", True)
+    return storage.load()["settings"].get("notifications", default_enabled())
 
 
 def set_enabled(value: bool) -> None:
@@ -52,7 +58,7 @@ def check_and_notify(send, today: date | None = None) -> bool:
     """Send at most one reminder per day. `send(title, message)` must return True on success."""
     today = today or date.today()
     settings = storage.load()["settings"]
-    if not settings.get("notifications", True):
+    if not settings.get("notifications", default_enabled()):
         return False
     if settings.get("last_notified") == today.isoformat():
         return False

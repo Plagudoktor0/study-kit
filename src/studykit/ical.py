@@ -25,6 +25,14 @@ MAX_BYTES = 5_000_000
 KEEP_PAST_DAYS = 14  # older events are history, not deadlines
 
 
+# Calendar events that are not a hand-in date: "X opens" (for example the day a video is
+# added) and "X is expected to be completed". Moodle writes these words in the site's language.
+NOT_DEADLINE = re.compile(
+    r"\b(opens?|opened|opening|expected|начал|открыва|открыт|ожида|ашыла|ашық|күтіл|열림|오픈|예상)",
+    re.IGNORECASE,
+)
+
+
 class FeedError(Exception):
     """A calendar link problem the user can understand."""
 
@@ -179,6 +187,8 @@ def deadlines_from(text: str, now: datetime | None = None) -> list[dict]:
     oldest = now - timedelta(days=KEEP_PAST_DAYS)
     found = []
     for event in parse(text):
+        if NOT_DEADLINE.search(event["title"]):
+            continue
         due = event["start"]  # Moodle and most systems put the due time at the start
         stamp = due if isinstance(due, datetime) else datetime.combine(due, datetime.min.time())
         if stamp < oldest:
