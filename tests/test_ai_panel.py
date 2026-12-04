@@ -194,7 +194,7 @@ def test_choose_subject_selects_it_without_asking_the_ai(root, tmp_path):
 
 def test_a_few_lectures_can_be_clicked_and_none_means_all(root, tmp_path):
     for name in ("one", "two", "three"):
-        add_lecture(make_text_pdf(tmp_path / f"{name}.pdf", [f"Text of lecture {name}"]))
+        add_lecture(make_text_pdf(tmp_path / f"{name}.pdf", [f"Text of lecture {name} with enough words to be real text"]))
     ai_study.give_consent()
     panel = ai_panel.AiPanel(root)
     seen = []

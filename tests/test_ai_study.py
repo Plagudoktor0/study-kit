@@ -535,3 +535,14 @@ def test_an_empty_or_unknown_choice_of_lectures_is_refused(tmp_path):
         ai_study.prepare("Networks", lectures=[], complete=FakeAi())
     with pytest.raises(ai_study.StudyError):
         ai_study.prepare("Networks", lectures=[str(tmp_path / "a.pdf"), "nope"], complete=FakeAi())
+
+
+def test_ocr_that_finds_nothing_does_not_erase_short_typed_text(tmp_path, monkeypatch):
+    pdf = make_text_pdf(tmp_path / "short.pdf", ["Short title"])  # fewer than 20 characters
+    monkeypatch.setattr(ai_study.ocr, "is_available", lambda: True)
+    monkeypatch.setattr(ai_study.ocr, "_open_document", lambda path: object())
+    monkeypatch.setattr(ai_study.ocr, "render_page", lambda document, index: object())
+    monkeypatch.setattr(ai_study.ocr, "recognize", lambda image, language: "")
+    extract = ai_study._read_pdf(pdf)
+    assert extract.pages[0][1] == "Short title"
+    assert extract.ocr_pages == 0

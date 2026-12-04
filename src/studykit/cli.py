@@ -358,7 +358,7 @@ def school_client() -> moodle.Client:
         fail(str(error))
     if saved is None:
         fail("Not logged in. Run: studykit school login")
-    return moodle.Client(saved["token"], saved["site"], private=saved.get("private", ""))
+    return moodle.make_client(saved)
 
 
 @school_app.command("login")

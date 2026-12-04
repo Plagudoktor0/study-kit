@@ -80,6 +80,13 @@ def probe(address: str, get=None) -> dict:
             "Full connection works: deadlines, announcements and lecture files "
             f"({report['login_type'] or 'browser'} login)."
         )
+    elif report["moodle"] and report["local_login"]:
+        report["ways"].append("web login")
+        report["advice"].append(
+            "This Moodle site has no app login, but it has an ID and password form. "
+            "In study-kit use File > School account: it logs in like a browser and reads "
+            "deadlines, announcements and lecture files. A calendar link also works for deadlines."
+        )
     elif report["moodle"]:
         report["advice"].append(
             "This Moodle site does not give out app logins. Use a calendar link for "

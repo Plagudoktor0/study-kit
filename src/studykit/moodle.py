@@ -44,6 +44,13 @@ class MoodleError(Exception):
     """A problem the user can understand: no internet, wrong password, the site changed."""
 
 
+class NotLecture(MoodleError):
+    """A course item that is a web page or a link, not a lecture file. Not an error."""
+
+
+WEB_TOKEN = "web-session"  # saved in place of a token when the school has no app login
+
+
 class LoginExpired(MoodleError):
     """The saved token no longer works. Log in again."""
 
@@ -146,6 +153,23 @@ def site_config(site: str, get=None) -> dict:
         "name": data.get("sitename", site),
         "login": "password" if login_type == 1 else "browser",
     }
+
+
+def detect(site: str, get=None) -> dict:
+    """How to log in to this site: the app way, or (when apps are switched off) the web form."""
+    try:
+        return site_config(site, get)
+    except MoodleError as error:
+        try:
+            page = (get or http_get)(site + "/login/index.php").decode("utf-8", errors="replace")
+        except MoodleError:
+            raise error from None
+        if 'name="username"' in page and 'name="password"' in page:
+            return {"site": site, "name": urllib.parse.urlsplit(site).netloc, "login": "web"}
+        raise MoodleError(
+            "This site does not allow app logins and has no ID and password form "
+            "(it may use Microsoft or Google). Use File > Calendar links for deadlines."
+        ) from None
 
 
 # ---------- Login with ID and password ----------
@@ -267,6 +291,15 @@ def register_url_handler(command: str | None = None) -> None:
         winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path + r"\shell\open\command") as key:
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command or handler_command())
+
+
+def make_client(saved: dict):
+    """The right client for a saved login: app token, or the school's normal web login."""
+    if saved.get("token") == WEB_TOKEN:
+        from studykit import moodle_web
+
+        return moodle_web.WebClient(saved["site"])
+    return Client(saved["token"], saved["site"], private=saved.get("private", ""))
 
 
 # ---------- Saved login ----------
@@ -1333,6 +1366,22 @@ class WebSession:
                 )
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise MoodleError("Could not read a picture on the school site.") from error
+
+    def request(self, url: str, data=None, headers=None, max_bytes: int = MAX_IMAGE_BYTES):
+        """Any request as you: (final address, raw content, content type, file name header)."""
+        head = {"User-Agent": USER_AGENT, **(headers or {})}
+        request = urllib.request.Request(url, data=data, headers=head)
+        try:
+            with self.opener.open(request, timeout=TIMEOUT) as response:
+                raw = response.read(max_bytes + 1)
+                return (
+                    response.geturl(),
+                    raw,
+                    response.headers.get_content_type() or "",
+                    response.headers.get("Content-Disposition") or "",
+                )
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise MoodleError("Could not read a page on the school site.") from error
 
     def save(self) -> None:
         cookies = [

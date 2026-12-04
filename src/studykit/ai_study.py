@@ -291,8 +291,10 @@ def _read_pdf(path: Path) -> Extract:
         try:
             document = ocr._open_document(path)
             for index in blank[:OCR_PAGE_LIMIT]:
-                pages[index][1] = ocr.recognize(ocr.render_page(document, index), ocr.get_language())
-                read_by_ocr += 1
+                found = ocr.recognize(ocr.render_page(document, index), ocr.get_language()).strip()
+                if len(found) > len(pages[index][1]):  # never swap typed text for less
+                    pages[index][1] = found
+                    read_by_ocr += 1
         except Exception:  # noqa: BLE001 - OCR is a bonus; keep what was read
             pass
     still_blank = sum(1 for _, text in pages if len(text.strip()) < ocr.MIN_TEXT_CHARS)

@@ -307,3 +307,9 @@ MIT
 - **Check this school** (same window) or `studykit school probe <address>` tells you which way
   to connect works for a site: app service (full sync) or calendar link.
 - `studykit school calendar <link>` adds a link from the command line.
+- **Moodle sites that switched off app logins** (for example some Kazakhstan universities): choose
+  File > School account, paste the address and enter your ID and password. study-kit then uses the
+  school's normal web login. The password is sent only to the school and is never saved, only the
+  web session is kept in the keychain (log in again when it expires). Deadlines, announcements
+  (with pictures) and lecture files work the same way. Sites with Microsoft/Google-only login
+  use a calendar link instead.

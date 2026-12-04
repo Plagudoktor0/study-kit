@@ -96,6 +96,7 @@ def sync_files(client: moodle.Client, files: list[dict], folder: Path, progress=
     """Download new or changed lecture files and remember where they are."""
     data = storage.load()
     known = {f["url"]: f for f in data.get("lecture_files", [])}
+    skipped = set(data["settings"].get("not_lectures", []))  # links and pages: asked once only
     downloaded = failed = 0
     errors = []
     for number, file in enumerate(files, 1):
@@ -103,10 +104,15 @@ def sync_files(client: moodle.Client, files: list[dict], folder: Path, progress=
             progress("Lecture files", number, len(files))
         modified = file["modified"].isoformat() if file["modified"] else ""
         old = known.get(file["url"])
+        if file["url"] in skipped:
+            continue
         if old and old.get("modified") == modified and Path(old["path"]).exists():
             continue
         try:
             path = client.download(file, folder)
+        except moodle.NotLecture:
+            skipped.add(file["url"])
+            continue
         except moodle.MoodleError as error:
             failed += 1
             errors.append(str(error))
@@ -122,6 +128,7 @@ def sync_files(client: moodle.Client, files: list[dict], folder: Path, progress=
         downloaded += 1
     data = storage.load()  # read again: the deadlines part may have changed meanwhile
     data["lecture_files"] = list(known.values())
+    data["settings"]["not_lectures"] = sorted(skipped)
     storage.save(data)
     return {"downloaded": downloaded, "failed": failed, "errors": errors[:5]}
 

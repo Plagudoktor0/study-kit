@@ -10,7 +10,7 @@ import webbrowser
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from studykit import ical, moodle, notifier, probe, reminders, sync, theme, widgets
+from studykit import ical, moodle, moodle_web, notifier, probe, reminders, sync, theme, widgets
 
 BROWSER_LOGIN = moodle.browser_login_supported()  # Windows .exe and macOS .app
 WAIT_SECONDS = 300
@@ -133,8 +133,8 @@ class SchoolDialog(tk.Toplevel):
                 messagebox.showerror("School account", str(error), parent=self)
                 return
             self.set_busy("Checking the address...")
-            run_in_background(self, lambda: moodle.site_config(site), self.got_site)
-        elif BROWSER_LOGIN:
+            run_in_background(self, lambda: moodle.detect(site), self.got_site)
+        elif BROWSER_LOGIN and self.site_info["login"] != "web":
             self.browser_login()
         else:
             self.password_login()
@@ -146,7 +146,7 @@ class SchoolDialog(tk.Toplevel):
             return
         self.site_info = info
         self.site_var.set(info["site"])
-        if BROWSER_LOGIN:
+        if BROWSER_LOGIN and info["login"] != "web":
             self.browser_login()
         else:
             self.form.grid()
@@ -191,7 +191,14 @@ class SchoolDialog(tk.Toplevel):
         site = self.site_info["site"]
         self.set_busy("Logging in...")
 
+        web = self.site_info["login"] == "web"
+
         def work():
+            if web:  # the school has no app login: its normal login form, password not saved
+                moodle.delete_login()
+                moodle_web.log_in(site, username, password)
+                moodle.save_login(site, username, moodle.WEB_TOKEN)
+                return
             moodle.save_login(site, username, *moodle.get_tokens(username, password, site))
 
         run_in_background(self, work, self.finished)
@@ -345,7 +352,7 @@ class AutoSync:
         self.running = True
         self.progress = {"text": "Syncing", "done": 0, "total": 0}
         client = (
-            moodle.Client(saved["token"], saved["site"], private=saved.get("private", ""))
+            moodle.make_client(saved)
             if saved
             else None
         )
@@ -471,7 +478,7 @@ class CoursesDialog(tk.Toplevel):
         if saved is None:
             self.loading.configure(text="Not connected. Use File > School account first.")
             return
-        client = moodle.Client(saved["token"], saved["site"], private=saved.get("private", ""))
+        client = moodle.make_client(saved)
 
         def work():
             return client.courses(client.site_info()["userid"])

@@ -130,3 +130,10 @@ def test_calendar_dialog_opens_and_lists(monkeypatch):
     finally:
         root.destroy()
         gc.collect()
+
+
+def test_probe_suggests_web_login_when_there_is_a_form():
+    form = page('<input name="username"><input name="password">')
+    report = probe.probe("lms.example.kz", getter(None, form))
+    assert "web login" in report["ways"]
+    assert "File > School account" in report["advice"][0]
