@@ -7,9 +7,14 @@ from studykit import deadlines, reminders
 TODAY = date(2026, 11, 24)
 
 
+REAL_DEFAULT = reminders.default_enabled
+
+
 @pytest.fixture(autouse=True)
 def temp_data(tmp_path, monkeypatch):
     monkeypatch.setenv("STUDYKIT_DATA", str(tmp_path / "data.json"))
+    # reminders are off by default on a Mac; these tests are about what happens when they are on
+    monkeypatch.setattr(reminders, "default_enabled", lambda: True)
 
 
 def test_due_soon_includes_overdue_today_tomorrow_only():
@@ -71,6 +76,7 @@ def test_failed_send_is_not_marked_as_notified():
 
 
 def test_reminders_default_off_on_mac_on_elsewhere(monkeypatch):
+    monkeypatch.setattr(reminders, "default_enabled", REAL_DEFAULT)
     monkeypatch.setattr(reminders.sys, "platform", "darwin")
     assert reminders.is_enabled() is False
     monkeypatch.setattr(reminders.sys, "platform", "win32")
