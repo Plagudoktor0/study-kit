@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from studykit import storage
+from studykit import net, storage
 
 ANTHROPIC_VERSION = "2023-06-01"
 KEYRING_SERVICE = "study-kit-ai"
@@ -221,14 +221,14 @@ def _http_post(url: str, headers: dict, body: bytes | None) -> bytes:
         url, data=body, headers=headers, method="POST" if body is not None else "GET"
     )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with net.urlopen(request, TIMEOUT) as response:
             return response.read()
     except urllib.error.HTTPError as error:
         message = _http_message(error.code, error.read())
         busy = error.code == 429 or error.code >= 500
         raise (Busy if busy else AiError)(message) from None
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise AiError("Could not reach the AI service. Check the address and your internet.") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise AiError(f"Could not reach the AI service: {net.reason(error)}.") from None
 
 
 def _http_message(status: int, body: bytes) -> str:

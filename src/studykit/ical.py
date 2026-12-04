@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
-from studykit import moodle
+from studykit import moodle, net
 
 KEYRING_NAME = "ics_feeds"
 TIMEOUT = 30
@@ -89,12 +89,12 @@ def describe(link: str) -> str:
 def fetch(link: str) -> str:
     request = urllib.request.Request(link, headers={"User-Agent": moodle.USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with net.urlopen(request, TIMEOUT) as response:
             raw = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as error:
         raise FeedError(f"The calendar link was refused (error {error.code}). Make a new link.") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise FeedError("Could not reach the calendar link. Check your internet.") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise FeedError(f"Could not reach the calendar link: {net.reason(error)}.") from None
     if len(raw) > MAX_BYTES:
         raise FeedError("The calendar is too large.")
     text = raw.decode("utf-8", errors="replace")

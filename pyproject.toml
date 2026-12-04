@@ -7,7 +7,7 @@ name = "studykit"
 version = "0.5.1"
 description = "Small command-line tools for students: deadlines, exam planner, PDF toolkit"
 requires-python = ">=3.10"
-dependencies = ["typer", "rich", "pypdf","tkcalendar", "winotify; sys_platform == 'win32'", "keyring>=24", "pillow"]
+dependencies = ["typer", "rich", "pypdf","tkcalendar", "winotify; sys_platform == 'win32'", "keyring>=24", "pillow", "certifi"]
 [project.optional-dependencies]
 ocr = ["rapidocr", "onnxruntime", "pypdfium2", "pillow"]
 

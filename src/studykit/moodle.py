@@ -29,6 +29,8 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from studykit import net
+
 SERVICE = "moodle_mobile_app"
 URL_SCHEME = "moodlemobile"  # the address the school sends the browser back to
 KEYRING_SERVICE = "study-kit-school"
@@ -84,27 +86,23 @@ def http_post(url: str, pairs: list[tuple[str, str]]) -> bytes:
     data = urllib.parse.urlencode(pairs).encode()
     request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with net.urlopen(request, TIMEOUT) as response:
             return response.read()
     except urllib.error.HTTPError as error:
         raise MoodleError(f"The school site answered with error {error.code}.") from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise MoodleError(
-            "Could not reach the school site. Check your internet connection."
-        ) from error
+        raise MoodleError(f"Could not reach the school site: {net.reason(error)}.") from error
 
 
 def http_get(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with net.urlopen(request, TIMEOUT) as response:
             return response.read()
     except urllib.error.HTTPError as error:
         raise MoodleError(f"The school site answered with error {error.code}.") from error
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise MoodleError(
-            "Could not reach the school site. Check the address and internet."
-        ) from error
+        raise MoodleError(f"Could not reach the school site: {net.reason(error)}.") from error
 
 
 def parse_json(raw: bytes):
@@ -940,10 +938,10 @@ class Client:
             self.download_url(file["url"]), headers={"User-Agent": USER_AGENT}
         )
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            with net.urlopen(request, TIMEOUT) as response:
                 data = response.read()
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            raise MoodleError(f"Could not download {file['name']}.") from error
+            raise MoodleError(f"Could not download {file['name']}: {net.reason(error)}.") from error
         if data[:1] == b"{":  # Moodle sends a JSON error instead of the file
             raise MoodleError(f"The school site refused to send {file['name']}.")
         target.write_bytes(data)
@@ -1341,7 +1339,7 @@ class WebSession:
                     {},
                 )
             )
-        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self.opener = net.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
 
     def get(self, url: str) -> tuple[str, str]:
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -1351,7 +1349,7 @@ class WebSession:
                 final = response.geturl()
                 charset = response.headers.get_content_charset() or "utf-8"
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            raise MoodleError("Could not read a page on the school site.") from error
+            raise MoodleError(f"Could not read a page on the school site: {net.reason(error)}.") from error
         return final, raw.decode(charset, errors="replace")
 
     def get_bytes(self, url: str) -> tuple[str, bytes, str]:
@@ -1381,7 +1379,7 @@ class WebSession:
                     response.headers.get("Content-Disposition") or "",
                 )
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            raise MoodleError("Could not read a page on the school site.") from error
+            raise MoodleError(f"Could not read a page on the school site: {net.reason(error)}.") from error
 
     def save(self) -> None:
         cookies = [
