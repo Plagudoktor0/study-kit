@@ -193,3 +193,62 @@ def test_real_ocr_reads_a_picture_only_pdf(tmp_path):
     result = ocr.extract_text_ocr(pdf, out, lang="en")
     assert result["ocr_pages"] == 1
     assert "Transport layer" in out.read_text(encoding="utf-8")
+
+
+def test_every_language_maps_to_a_model_and_english_needs_none():
+    assert set(ocr._MODEL_NAMES) == set(ocr.LANGUAGES) - {"en"}
+    assert ocr.is_ready("en") and not ocr.is_ready("ko")
+    assert ocr.get_language() == "ko"
+
+
+def test_language_choice_and_ready_marks_are_saved():
+    ocr.set_language("zh")
+    assert ocr.get_language() == "zh"
+    ocr._mark_ready("zh")
+    ocr._mark_ready("zh")
+    assert ocr.is_ready("zh") and ocr._ready_languages() == ["zh"]
+    with pytest.raises(ocr.OcrError):
+        ocr.set_language("xx")
+
+
+def fake_rapidocr(monkeypatch, engine):
+    import types
+
+    class Enum:
+        KOREAN = ESLAV = CYRILLIC = LATIN = CH = ARABIC = DEVANAGARI = TH = EL = TA = TE = "x"
+        PPOCRV5 = MOBILE = "x"
+
+    fake = types.SimpleNamespace(
+        LangRec=Enum, ModelType=Enum, OCRVersion=Enum, RapidOCR=lambda params: engine
+    )
+    monkeypatch.setitem(sys.modules, "rapidocr", fake)
+    monkeypatch.setattr(ocr, "_engines", {})
+
+
+def test_download_really_reads_a_picture_so_the_model_is_fetched(monkeypatch):
+    import types
+
+    pytest.importorskip("numpy")
+    reads = []
+
+    def engine(array):
+        reads.append(array.shape)  # RapidOCR downloads the model here, on the first read
+        return types.SimpleNamespace(txts=None)
+
+    fake_rapidocr(monkeypatch, engine)
+    for lang in ocr.LANGUAGES:
+        ocr.download(lang)
+        assert ocr.is_ready(lang)
+    assert len(reads) == len(ocr.LANGUAGES)
+
+
+def test_a_failed_download_is_not_marked_ready_and_says_why(monkeypatch):
+    pytest.importorskip("numpy")
+
+    def engine(array):
+        raise ConnectionError("no internet")
+
+    fake_rapidocr(monkeypatch, engine)
+    with pytest.raises(ocr.OcrError, match="internet"):
+        ocr.download("ar")
+    assert not ocr.is_ready("ar")

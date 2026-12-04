@@ -1,6 +1,6 @@
 # study-kit
 
-A desktop app for student life. Connect your school's e-learning site once, and study-kit brings in every deadline (to the second), lecture video, quiz, team selection, announcement and lecture file by itself. It also plans exams and handles PDFs (merge, split, rotate, extract text, even from scans). Everything works with a few clicks, no terminal needed. There is also a command-line tool for the same features.
+A desktop app for student life. Connect your school's e-learning site once, and study-kit brings in every deadline (to the second), lecture video, quiz, team selection, announcement and lecture file by itself. It also plans exams, merges and splits PDFs, and prepares you for each subject with an AI summary and quiz made from your own lectures. Everything works with a few clicks, no terminal needed. There is also a command-line tool for the same features.
 
 Works on **Windows 10/11** and **macOS** (Apple Silicon).
 
@@ -16,6 +16,13 @@ Works on **Windows 10/11** and **macOS** (Apple Silicon).
 
 ## Features
 
+**AI Study (summary and quiz for a subject)**
+
+- Open the **AI Study** tab, click a subject, press **Prepare**. study-kit reads the lectures it downloaded (PDF, PPTX, DOCX; scanned PDFs through OCR), the subject's announcements, deadlines and the next exam, and asks an AI model for a summary, key terms and a multiple-choice quiz with explanations. Click the lectures you want in **Lectures** (none clicked means all). In **Exams** you choose the lectures to study for an exam, and the study plan spreads them over the days left, several per day if needed
+- Works with the model you choose in **AI settings**: Claude (Anthropic), OpenAI, Google Gemini, OpenRouter, a free local Ollama model, or any OpenAI-compatible address. You need your own API key for the online services. Keys are kept in the system keychain, never in `data.json`
+- **Privacy**: when you press Prepare, the text of the chosen subject's lectures and announcements is sent to the AI service you chose (nothing leaves your computer with Ollama). A confirmation is shown the first time for each service. Nothing is sent before that
+- Old `.ppt`, `.doc` and `.hwp` files are not read yet
+
 **School sync (Moodle sites, for example Kookmin eCampus or APU)**
 
 - **File > School account**: paste your school's address (for example `ecampus.kookmin.ac.kr`) and click **Log in**. Your browser opens the school's normal login page, and the login comes back to study-kit by itself
@@ -24,6 +31,7 @@ Works on **Windows 10/11** and **macOS** (Apple Silicon).
 - **Done status comes from the school**: handed-in assignments, finished quizzes, watched videos and joined teams are marked done and move to the archive. A sync never un-marks a deadline you ticked yourself
 - If a professor changes a due date, the next sync updates it
 - **Announcements tab**: posts from every course board (공지사항), with the full text, an unread count, a subject filter and a pop-up for new posts
+- Pictures in announcements are saved and shown under the text (click one to open it); a picture that cannot be shown stays as a link. AI Study also reads the text written inside them when OCR is installed
 - Lecture files (PDF, slides, documents) are downloaded into one folder per course
 - Syncs every 30 minutes while the app is open, or now with **File > Sync with school now**
 - Your password is never saved. Only the school's login key is kept, in Windows Credential Manager or the macOS Keychain
@@ -51,8 +59,7 @@ Works on **Windows 10/11** and **macOS** (Apple Silicon).
 
 - **Merge** several PDFs into one, and change their order before saving
 - **Split**: keep only the pages you choose, for example `1-3, 5`
-- **Rotate** all pages, or only some, by 90, 180, or 270 degrees
-- **Extract text** into a `.txt` file. For scans and slides saved as images, tick **OCR** to read the text inside pictures (English, Korean, Russian). See [OCR](#ocr-for-scanned-pdfs)
+- Rotating pages and extracting text (also from scans, with OCR) are available in the command-line tool; **AI Study** reads scans by itself. See [OCR](#ocr-for-scanned-pdfs)
 - Clear error messages for missing files, bad page ranges, and password-protected PDFs
 
 **Backup and calendar**
@@ -104,7 +111,7 @@ PDF files and lecture files are never uploaded anywhere. Everything runs locally
 
 ### OCR for scanned PDFs
 
-OCR is included in the downloads. On the PDF tab, tick **OCR** when you extract text from a scan or from slides saved as images. It runs on your computer. The first time you use each language (English, Korean, or Russian), the app downloads a small model (about 8 to 30 MB), so that first use needs an internet connection. After that it works offline.
+OCR is included in the downloads. **AI Study** uses OCR automatically for lectures saved as scans or images, and `studykit pdf text --ocr` uses it from the command line. It runs on your computer. The first time you use each language (English, Korean, or Russian), the app downloads a small model (about 8 to 30 MB), so that first use needs an internet connection. After that it works offline.
 
 ## Run from source
 
@@ -211,8 +218,11 @@ src/studykit/
   moodle.py        talking to Moodle sites: login, courses, deadlines, boards, files
   sync.py          bringing school data into study-kit without duplicates
   widgets.py       rounded buttons and the table row highlight
-  pdf_panel.py     the PDF tools tab
-  pdf_tools.py     PDF logic: merge, split, rotate, extract text
+  pdf_panel.py     the PDF tools tab (merge, split)
+  ai_panel.py      the AI Study tab: subjects, summary, quiz, AI settings
+  ai_study.py      collecting lectures and announcements, building the request, reading the answer
+  ai_client.py     choice of AI service, API keys in the keychain, the call to the model
+  pdf_tools.py     PDF logic: merge, split, rotate, extract text (used by the app and the command line)
   ocr.py           OCR for scanned PDFs
   deadlines.py     deadline logic: add, edit, done, archive, summary
   timeleft.py      how "time left" is calculated and shown
@@ -278,10 +288,22 @@ Besides PyInstaller, the workflow adds `moodlemobile` to the app's `Info.plist` 
 - [x] macOS support (experimental)
 - [x] GitHub Actions: tests on every push, macOS build for every version tag
 - [x] School sync for Moodle sites: deadlines to the second, done status, videos, team selections, announcements, lecture files
-- [ ] AI study helper: summaries of lectures, quizzes per lecture and subject, exam study plans
+- [x] AI study helper: summary and quiz per subject or lecture
+- [ ] AI exam study plans
 - [ ] "Start at login" on macOS
 - [ ] Intel Mac build
 
 ## License
 
 MIT
+
+## Other schools (any Moodle, or any system with a calendar link)
+
+- **File > Calendar links (any school)...** — paste the calendar link of your school system
+  (Moodle: Calendar > Import or export calendars > Export > Get calendar URL; Google Classroom,
+  Canvas and others have the same). Deadlines are read from it with no password, which also
+  works when the school login is Microsoft or Google. The link is a secret, so it is kept in the
+  system keychain.
+- **Check this school** (same window) or `studykit school probe <address>` tells you which way
+  to connect works for a site: app service (full sync) or calendar link.
+- `studykit school calendar <link>` adds a link from the command line.

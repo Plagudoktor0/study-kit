@@ -696,6 +696,7 @@ class Client:
                         "author": post.get("userfullname", ""),
                         "time": from_timestamp(post.get("timemodified") or post.get("created")),
                         "text": plain_text(post.get("message", "")),
+                        "images": message_images(post.get("message", ""), self.base_url),
                         "url": f"{self.base_url}/mod/forum/discuss.php?d={discussion}",
                     }
                 )
@@ -729,25 +730,28 @@ class Client:
                 if any(item["source"] == source for item in result):
                     continue  # the same post on a second board
                 text = known.get(source)
+                images = None  # None: not read this time, the saved ones stay
                 if text is None:
                     try:
                         article = self.web_page(post["url"])
                         text = article_text(article)
+                        images = article_images(article, post["url"])
                         post["time"] = article_time(article) or post["time"]
                     except MoodleError:
                         text = ""
-                result.append(
-                    {
-                        "source": source,
-                        "course": course["name"],
-                        "board": (board.get("name") or "").strip(),
-                        "title": post["title"],
-                        "author": post["author"],
-                        "time": post["time"],
-                        "text": text,
-                        "url": post["url"],
-                    }
-                )
+                item = {
+                    "source": source,
+                    "course": course["name"],
+                    "board": (board.get("name") or "").strip(),
+                    "title": post["title"],
+                    "author": post["author"],
+                    "time": post["time"],
+                    "text": text,
+                    "url": post["url"],
+                }
+                if images is not None:
+                    item["images"] = images
+                result.append(item)
         if errors and len(errors) == len(boards):
             raise errors[0]  # not one board could be read: say why
         return result
@@ -765,6 +769,24 @@ class Client:
             if "/login/" in final:
                 raise MoodleError("The school did not accept the web login.")
         return page
+
+    def fetch_image(self, url: str) -> bytes:
+        """One announcement picture. Forum pictures need the token, board pictures the web login."""
+        if "/webservice/pluginfile.php" in url:
+            try:
+                data = http_get(self.download_url(url))
+            except MoodleError:
+                raise
+        else:
+            if self.web is None:
+                self.web = WebSession.restore(self.base_url)
+            final, data, kind = self.web.get_bytes(url)
+            if "/login/" in final or kind.startswith("text/"):  # the web login ran out
+                self.web = self.new_web_session()
+                final, data, kind = self.web.get_bytes(url)
+        if len(data) > MAX_IMAGE_BYTES or not looks_like_image(data):
+            raise MoodleError("The school sent something that is not a picture.")
+        return data
 
     def new_web_session(self) -> "WebSession":
         if not self.private:
@@ -894,6 +916,8 @@ class Client:
         target.write_bytes(data)
         return target
 
+
+MAX_IMAGE_BYTES = 12_000_000
 
 DUE_EVENT_TYPES = {"due", "close", "expectcompletionon"}
 SKIP_EVENT_TYPES = {"open", "gradingdue", "user", "site"}
@@ -1176,23 +1200,83 @@ def article_text(page: str) -> str:
     return "\n".join(body).strip()
 
 
+ARTICLE_BODY_CLASSES = (
+    "text_to_html",
+    "ubboard_content",
+    "article-content",
+    "article_content",
+    "content-body",
+    "post-content",
+    "ubboard_view_content",
+    "view_content",
+    "board_content",
+    "content_text",
+)
+
+
 def article_text_by_class(page: str) -> str:
-    for word in (
-        "text_to_html",
-        "ubboard_content",
-        "article-content",
-        "article_content",
-        "content-body",
-        "post-content",
-        "ubboard_view_content",
-        "view_content",
-        "board_content",
-        "content_text",
-    ):
+    for word in ARTICLE_BODY_CLASSES:
         inner = div_inner(page, word)
         if inner and strip_tags(inner):
             return plain_text(inner)
     return ""
+
+
+IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+# pictures that are part of the page design, not of the post
+SKIP_IMAGE = re.compile(
+    r"(icon|logo|spacer|blank|emoticon|/theme/|/pix/|sprite|avatar|profile|loading|btn_)", re.I
+)
+IMAGE_KINDS = (b"\x89PNG", b"\xff\xd8", b"GIF8", b"BM")
+BODY_START = re.compile(r"(views|조회수?|hits)\s*[:\uff1a]", re.IGNORECASE)
+BODY_END = re.compile(r">\s*(list|\ubaa9\ub85d)\s*<", re.IGNORECASE)
+
+
+def _attribute(tag: str, name: str) -> str:
+    found = re.search(rf"""\b{name}\s*=\s*(?:"([^"]*)"|'([^']*)')""", tag, re.IGNORECASE)
+    return html.unescape((found.group(1) or found.group(2) or "").strip()) if found else ""
+
+
+def image_urls(fragment: str, page_url: str) -> list[str]:
+    """Addresses of the pictures in a piece of HTML, made absolute, each once."""
+    urls = []
+    for tag in IMG_TAG.findall(fragment):
+        source = _attribute(tag, "src") or _attribute(tag, "data-src") or _attribute(tag, "data-original")
+        if not source or source.startswith("data:"):
+            continue
+        full = urllib.parse.urljoin(page_url, source)
+        sizes = [_attribute(tag, "width"), _attribute(tag, "height")]
+        if not full.startswith("http") or SKIP_IMAGE.search(full):
+            continue
+        if any(v.isdigit() and int(v) <= 24 for v in sizes):  # a bullet or a tracking dot
+            continue
+        if full not in urls:
+            urls.append(full)
+    return urls
+
+
+def article_images(page: str, page_url: str) -> list[str]:
+    """The pictures inside one board post (not the menus around it)."""
+    page = re.sub(r"<(script|style|nav|header|footer)\b.*?</\1>", " ", page, flags=re.I | re.S)
+    for word in ARTICLE_BODY_CLASSES:
+        inner = div_inner(page, word)
+        if inner and (strip_tags(inner) or IMG_TAG.search(inner)):
+            return image_urls(inner, page_url)
+    starts = list(BODY_START.finditer(page))
+    body = page[starts[-1].end() :] if starts else page  # after 'Views : 52'
+    end = BODY_END.search(body)
+    return image_urls(body[: end.start()] if end else body, page_url)
+
+
+def message_images(message: str, base_url: str) -> list[str]:
+    """Pictures in the HTML of a forum announcement."""
+    return image_urls(message, base_url + "/")
+
+
+def looks_like_image(data: bytes) -> bool:
+    return data[:4] in IMAGE_KINDS or data[:2] in (b"\xff\xd8", b"BM") or (
+        data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    )
 
 
 class WebSession:
@@ -1236,6 +1320,19 @@ class WebSession:
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise MoodleError("Could not read a page on the school site.") from error
         return final, raw.decode(charset, errors="replace")
+
+    def get_bytes(self, url: str) -> tuple[str, bytes, str]:
+        """A file read as you: (final address, content, content type)."""
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with self.opener.open(request, timeout=TIMEOUT) as response:
+                return (
+                    response.geturl(),
+                    response.read(MAX_IMAGE_BYTES + 1),
+                    response.headers.get_content_type() or "",
+                )
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise MoodleError("Could not read a picture on the school site.") from error
 
     def save(self) -> None:
         cookies = [

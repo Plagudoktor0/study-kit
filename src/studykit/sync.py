@@ -9,13 +9,14 @@ Rules, so a sync never surprises you:
 - Lecture files are downloaded once; a file is downloaded again only if the school changed it.
 """
 
+import hashlib
 import os
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
-from studykit import moodle, storage, subjects, timeleft
+from studykit import ical, moodle, storage, subjects, timeleft
 
 DEFAULT_INTERVAL_MINUTES = 30
 
@@ -196,17 +197,73 @@ def sync_announcements(found: list[dict]) -> int:
     new_count = 0
     merged = []
     for item in found:
+        before = old.get(item["source"], {})
         record = {
             **{k: v for k, v in item.items() if k != "time"},
             "time": item["time"].isoformat(timespec="seconds") if item["time"] else "",
-            "read": old.get(item["source"], {}).get("read", False),
+            "read": before.get("read", False),
         }
+        if "images" not in item and "images" in before:  # not read again: keep what was found
+            record["images"] = before["images"]
+            record["image_files"] = before.get("image_files", [])
         if item["source"] not in old:
             new_count += 1
         merged.append(record)
     data["announcements"] = merged[:200]
     storage.save(data)
     return new_count
+
+
+MAX_IMAGES_PER_ANNOUNCEMENT = 6
+IMAGE_KINDS = ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"BM", ".bmp"))
+
+
+def images_folder() -> Path:
+    """Where announcement pictures are saved (next to the data file)."""
+    return storage.data_path().parent / "announcement_images"
+
+
+def image_extension(data: bytes) -> str:
+    for start, extension in IMAGE_KINDS:
+        if data.startswith(start):
+            return extension
+    return ".webp" if data[8:12] == b"WEBP" else ".img"
+
+
+def download_images(client, limit: int = 40) -> dict:
+    """Save the pictures of the newest announcements. Returns {'saved': n, 'failed': n}.
+
+    A picture that cannot be saved stays as a link, so nothing is lost.
+    """
+    data = storage.load()
+    saved = failed = 0
+    folder = images_folder()
+    for item in data.get("announcements", [])[:limit]:
+        have = {f["url"]: f for f in item.get("image_files", []) if Path(f["path"]).exists()}
+        files = []
+        for url in item.get("images", [])[:MAX_IMAGES_PER_ANNOUNCEMENT]:
+            if url in have:
+                files.append(have[url])
+                continue
+            try:
+                content = client.fetch_image(url)
+            except moodle.LoginExpired:
+                raise
+            except moodle.MoodleError:
+                failed += 1
+                continue
+            name = hashlib.sha1(url.encode()).hexdigest()[:16] + image_extension(content)
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / name).write_bytes(content)
+            except OSError:
+                failed += 1
+                continue
+            files.append({"url": url, "path": str(folder / name)})
+            saved += 1
+        item["image_files"] = files
+    storage.save(data)
+    return {"saved": saved, "failed": failed}
 
 
 def set_announcement_problem(text: str) -> None:
@@ -266,9 +323,17 @@ def run(client: moodle.Client, with_files: bool = True, progress=None) -> dict:
     if progress:
         progress("Reading announcements", 0, 0)
     try:
-        known = {a["source"]: a.get("text", "") for a in list_announcements() if a.get("text")}
+        # posts saved before pictures were supported are read once more to find their pictures
+        known = {
+            a["source"]: a.get("text", "")
+            for a in list_announcements()
+            if a.get("text") and "images" in a
+        }
         result["announcements"] = sync_announcements(client.announcements(courses, known=known))
         set_announcement_problem("")
+        if progress:
+            progress("Saving pictures", 0, 0)
+        result["images"] = download_images(client)
     except moodle.LoginExpired:
         raise
     except moodle.MoodleError as error:
@@ -294,6 +359,26 @@ def run(client: moodle.Client, with_files: bool = True, progress=None) -> dict:
     data["settings"]["school_problems"] = list(problems) + list(
         (result.get("files") or {}).get("errors", [])
     )
+    storage.save(data)
+    return result
+
+
+def run_feeds(fetch=None, feeds=None) -> dict:
+    """Read the saved calendar links and add their events as deadlines.
+
+    Works without a school login. A broken link is reported, the others still run.
+    """
+    fetch = fetch or ical.fetch
+    feeds = ical.load_feeds() if feeds is None else feeds
+    found, problems = [], []
+    for link in feeds:
+        try:
+            found += ical.deadlines_from(fetch(link))
+        except ical.FeedError as error:
+            problems.append(f"calendar {ical.describe(link)}: {error}")
+    result = {"deadlines": sync_deadlines(found), "problems": problems, "feeds": len(feeds)}
+    data = storage.load()
+    data["settings"]["last_sync"] = datetime.now().isoformat(timespec="seconds")
     storage.save(data)
     return result
 

@@ -23,6 +23,9 @@ from studykit import (
     timeleft,
     widgets,
 )
+from studykit import ai_study, pictures
+from studykit.ai_panel import AiPanel
+from studykit.lecture_picker import LecturePicker
 from studykit.pdf_panel import PdfPanel
 
 ALL_SUBJECTS = "All subjects"
@@ -180,7 +183,7 @@ class AddDialog(tk.Toplevel):
 
 
 class ExamDialog(tk.Toplevel):
-    """Form for adding an exam with its list of topics."""
+    """Form for adding an exam with its lectures and topics."""
 
     def __init__(self, parent, on_saved):
         super().__init__(parent)
@@ -203,15 +206,24 @@ class ExamDialog(tk.Toplevel):
         self.date_picker = DatePicker(self)
         self.date_picker.grid(row=1, column=1, sticky="w", **pad)
 
-        ttk.Label(self, text="Topics").grid(row=2, column=0, sticky="nw", **pad)
-        self.topics_text = tk.Text(self, width=30, height=7, wrap="word")
-        self.topics_text.grid(row=2, column=1, **pad)
-        ttk.Label(self, text="One topic per line, or separated by commas").grid(
-            row=3, column=1, sticky="w", padx=10
+        ttk.Label(self, text="Lectures").grid(row=2, column=0, sticky="nw", **pad)
+        lecture_frame = ttk.Frame(self)
+        lecture_frame.grid(row=2, column=1, sticky="ew", **pad)
+        self.lecture_records: list[dict] = []
+        self.picker = LecturePicker(lecture_frame, height=6)
+        self.picker.pack(fill="both", expand=True)
+        subject_box.bind("<<ComboboxSelected>>", lambda e: self.fill_lectures())
+        subject_box.bind("<FocusOut>", lambda e: self.fill_lectures())
+
+        ttk.Label(self, text="Other topics").grid(row=4, column=0, sticky="nw", **pad)
+        self.topics_text = tk.Text(self, width=30, height=3, wrap="word")
+        self.topics_text.grid(row=4, column=1, sticky="w", **pad)
+        ttk.Label(self, text="Optional. One per line, or separated by commas").grid(
+            row=5, column=1, sticky="w", padx=10
         )
 
         buttons = ttk.Frame(self)
-        buttons.grid(row=4, column=0, columnspan=2, pady=10)
+        buttons.grid(row=6, column=0, columnspan=2, pady=10)
         widgets.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(
             side="left", padx=5
         )
@@ -220,6 +232,119 @@ class ExamDialog(tk.Toplevel):
         subject_box.focus()
         self.bind("<Escape>", lambda event: self.destroy())
         theme.style_titlebar(self)
+        self.apply_colors()
+
+    def apply_colors(self):
+        p = theme.palette()
+        self.topics_text.configure(bg=p["field"], fg=p["fg"], insertbackground=p["fg"])
+
+    def fill_lectures(self):
+        """Show the downloaded lectures of the typed subject."""
+        material = ai_study.collect(self.subject_var.get())
+        records = material.lectures + material.unsupported
+        if [r["path"] for r in records] == [r["path"] for r in self.lecture_records]:
+            return
+        self.lecture_records = records
+        self.picker.set_lectures(records)
+
+    def save(self):
+        title = self.title_var.get().strip()
+        if not title:
+            messagebox.showerror("Missing title", "Please enter a title.", parent=self)
+            return
+        subject = self.subject_var.get().strip()
+        time_text = self.time_var.get().strip()
+        try:
+            if time_text in ("", "23:59"):
+                due = self.due_picker.date  # a plain day: due at 23:59
+            else:
+                due = timeleft.parse_input(f"{self.due_picker.date.isoformat()} {time_text}")
+        except ValueError:
+            messagebox.showerror(
+                "Wrong time", "Write the time like 14:30 or 14:30:15.", parent=self
+            )
+            return
+        if self.item:
+            deadlines.update_deadline(self.item["id"], title, subject, due)
+        else:
+            deadlines.add_deadline(title, subject, due)
+        subjects.add_subject(subject)
+        self.on_saved()
+        self.destroy()
+
+
+class ExamDialog(tk.Toplevel):
+    """Form for adding an exam with its lectures and topics."""
+
+    def __init__(self, parent, on_saved):
+        super().__init__(parent)
+        self.on_saved = on_saved
+        self.title("Add exam")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.geometry(f"+{parent.winfo_x() + 20}+{parent.winfo_y() + 20}")
+
+        pad = {"padx": 10, "pady": 5}
+
+        ttk.Label(self, text="Subject").grid(row=0, column=0, sticky="w", **pad)
+        self.subject_var = tk.StringVar()
+        subject_box = ttk.Combobox(
+            self, textvariable=self.subject_var, values=subjects.list_subjects(), width=27
+        )
+        subject_box.grid(row=0, column=1, **pad)
+
+        ttk.Label(self, text="Exam date").grid(row=1, column=0, sticky="w", **pad)
+        self.date_picker = DatePicker(self)
+        self.date_picker.grid(row=1, column=1, sticky="w", **pad)
+
+        ttk.Label(self, text="Lectures").grid(row=2, column=0, sticky="nw", **pad)
+        lecture_frame = ttk.Frame(self)
+        lecture_frame.grid(row=2, column=1, sticky="ew", **pad)
+        self.lecture_records: list[dict] = []
+        self.picker = LecturePicker(lecture_frame, height=6)
+        self.picker.pack(fill="both", expand=True)
+        subject_box.bind("<<ComboboxSelected>>", lambda e: self.fill_lectures())
+        subject_box.bind("<FocusOut>", lambda e: self.fill_lectures())
+
+        ttk.Label(self, text="Other topics").grid(row=4, column=0, sticky="nw", **pad)
+        self.topics_text = tk.Text(self, width=30, height=3, wrap="word")
+        self.topics_text.grid(row=4, column=1, sticky="w", **pad)
+        ttk.Label(self, text="Optional. One per line, or separated by commas").grid(
+            row=5, column=1, sticky="w", padx=10
+        )
+
+        buttons = ttk.Frame(self)
+        buttons.grid(row=6, column=0, columnspan=2, pady=10)
+        widgets.Button(buttons, text="Save", style="Accent.TButton", command=self.save).pack(
+            side="left", padx=5
+        )
+        widgets.Button(buttons, text="Cancel", command=self.destroy).pack(side="left", padx=5)
+
+        subject_box.focus()
+        self.bind("<Escape>", lambda event: self.destroy())
+        theme.style_titlebar(self)
+        self.apply_colors()
+
+    def apply_colors(self):
+        p = theme.palette()
+        self.topics_text.configure(bg=p["field"], fg=p["fg"], insertbackground=p["fg"])
+
+    def fill_lectures(self):
+        """Show the downloaded lectures of the typed subject."""
+        material = ai_study.collect(self.subject_var.get())
+        records = material.lectures + material.unsupported
+        if [r["path"] for r in records] == [r["path"] for r in self.lecture_records]:
+            return
+        self.lecture_records = records
+        self.lecture_list.delete(0, "end")
+        for record in records:
+            label = f"{record['section']} - {record['name']}" if record["section"] else record["name"]
+            self.lecture_list.insert("end", label)
+        self.lecture_hint.configure(
+            text="Click the lectures to study for this exam."
+            if records
+            else "No downloaded lectures for this subject yet."
+        )
 
     def save(self):
         subject = self.subject_var.get().strip()
@@ -227,10 +352,13 @@ class ExamDialog(tk.Toplevel):
             messagebox.showerror("Missing subject", "Please enter a subject.", parent=self)
             return
         topics = exams.parse_topics(self.topics_text.get("1.0", "end"))
-        if not topics:
-            messagebox.showerror("No topics", "Add at least one topic.", parent=self)
+        chosen = self.picker.checked_paths()
+        if not topics and not chosen:
+            messagebox.showerror(
+                "Nothing to study", "Choose lectures or add at least one topic.", parent=self
+            )
             return
-        exams.add_exam(subject, self.date_picker.date, topics)
+        exams.add_exam(subject, self.date_picker.date, topics, chosen)
         subjects.add_subject(subject)
         self.on_saved()
         self.destroy()
@@ -257,6 +385,8 @@ class App(tk.Tk):
         self.notebook.add(self.pdf_tab, text="PDF tools")
         self.news_tab = ttk.Frame(self.notebook)
         self.notebook.add(self.news_tab, text="Announcements")
+        self.ai_tab = AiPanel(self.notebook)
+        self.notebook.add(self.ai_tab, text="AI Study")
 
         if sys.platform == "darwin":  # macOS hands moodlemobile://... to the running app
             self.createcommand("::tk::mac::LaunchURL", self.got_school_url)
@@ -324,6 +454,7 @@ class App(tk.Tk):
         file_menu.add_command(label="Export calendar (.ics)...", command=self.export_calendar)
         file_menu.add_separator()
         file_menu.add_command(label="School account...", command=self.open_school)
+        file_menu.add_command(label="Calendar links (any school)...", command=self.open_calendar_links)
         file_menu.add_command(label="Choose courses...", command=self.choose_courses)
         file_menu.add_command(label="Sync with school now", command=self.sync_now)
         file_menu.add_command(label="Open lectures folder", command=lambda: self.open_lectures(""))
@@ -347,6 +478,9 @@ class App(tk.Tk):
 
     def open_school(self):
         school_panel.SchoolDialog(self, on_login=self.choose_courses)
+
+    def open_calendar_links(self):
+        school_panel.CalendarDialog(self, on_changed=self.sync_now)
 
     def choose_courses(self):
         school_panel.CoursesDialog(self, on_saved=self.sync_now)
@@ -558,6 +692,7 @@ class App(tk.Tk):
     def apply_theme_colors(self):
         """Colors that ttk styles can't set: row tags, cards, and the plan text box."""
         p = theme.palette()
+        self.ai_tab.apply_colors()
         for tree in (self.tree, self.exam_tree):
             tree.tag_configure("overdue", foreground=p["overdue"])
             tree.tag_configure("soon", foreground=p["soon"])
@@ -576,13 +711,6 @@ class App(tk.Tk):
                 bg=p["field"], highlightbackground=p["border"], highlightcolor=p["border"]
             )
         self.news_text.configure(
-            bg=p["field"],
-            fg=p["fg"],
-            insertbackground=p["fg"],
-            selectbackground=p["select"],
-            selectforeground=p["select_fg"],
-        )
-        self.plan_text.configure(
             bg=p["field"],
             fg=p["fg"],
             insertbackground=p["fg"],
@@ -899,7 +1027,7 @@ class App(tk.Tk):
                 ("date", "Exam date", 110, False),
                 ("left", "Left", 100, False),
                 ("subject", "Subject", 260, True),
-                ("topics", "Topics", 80, False),
+                ("topics", "Items", 80, False),
             ],
         )
         self.exam_tree.pack(fill="x")
@@ -914,9 +1042,25 @@ class App(tk.Tk):
             justify="center",
         )
 
-        ttk.Label(top, text="Study plan", style="Heading.TLabel").pack(anchor="w", pady=(10, 2))
-        self.plan_text = tk.Text(top, height=8, state="disabled", wrap="word")
-        self.plan_text.pack(fill="both", expand=True)
+        ttk.Label(top, text="Study plan", style="Heading.TLabel").pack(anchor="w", pady=(10, 0))
+        ttk.Label(top, text="Select a day and press Study with AI to prepare just that day.").pack(
+            anchor="w", pady=(0, 2)
+        )
+        plan_frame = ttk.Frame(top)
+        plan_frame.pack(fill="both", expand=True)
+        self.plan_tree = ttk.Treeview(
+            plan_frame, columns=("day", "study"), show="headings", selectmode="browse", height=8
+        )
+        self.plan_tree.heading("day", text="Day")
+        self.plan_tree.heading("study", text="Study")
+        self.plan_tree.column("day", width=theme.px(110), stretch=False)
+        self.plan_tree.column("study", width=theme.px(500))
+        plan_scroll = ttk.Scrollbar(plan_frame, command=self.plan_tree.yview)
+        self.plan_tree.configure(yscrollcommand=plan_scroll.set)
+        plan_scroll.pack(side="right", fill="y")
+        self.plan_tree.pack(side="left", fill="both", expand=True)
+        self.plan_tree.bind("<Double-1>", lambda event: self.study_selected_exam())
+        self.plan_days: dict[str, list] = {}  # plan row -> lecture files of that day
 
         bar = ttk.Frame(self.exams_tab)
         bar.pack(fill="x", padx=10, pady=10)
@@ -926,6 +1070,9 @@ class App(tk.Tk):
         widgets.Button(
             bar, text="Delete exam", style="Danger.TButton", command=self.delete_selected_exam
         ).pack(side="left", padx=5)
+        widgets.Button(bar, text="Study with AI", command=self.study_selected_exam).pack(
+            side="right"
+        )
 
     # ---------- Announcements tab ----------
 
@@ -947,7 +1094,9 @@ class App(tk.Tk):
         self.news_course_box.pack(side="left", padx=5)
         self.news_course_box.bind("<<ComboboxSelected>>", lambda e: self.refresh_announcements())
         columns = ("time", "course", "board", "title")
-        self.news_tree = ttk.Treeview(top, columns=columns, show="headings", selectmode="browse")
+        self.news_tree = ttk.Treeview(
+            top, columns=columns, show="headings", selectmode="browse", height=6
+        )
         self.setup_columns(
             self.news_tree,
             [
@@ -969,11 +1118,16 @@ class App(tk.Tk):
             justify="center",
             text="No announcements yet.\nConnect your school in File > School account.",
         )
-        pane.add(top, weight=3)
+        pane.add(top, weight=2)
 
         bottom = ttk.Frame(pane)
-        self.news_text = tk.Text(bottom, height=8, wrap="word", borderwidth=0, padx=8, pady=6)
-        self.news_text.pack(fill="both", expand=True, pady=(8, 0))
+        text_frame = ttk.Frame(bottom)
+        text_frame.pack(fill="both", expand=True, pady=(8, 0))
+        self.news_text = tk.Text(text_frame, height=12, wrap="word", borderwidth=0, padx=8, pady=6)
+        news_scroll = ttk.Scrollbar(text_frame, command=self.news_text.yview)
+        self.news_text.configure(yscrollcommand=news_scroll.set)
+        news_scroll.pack(side="right", fill="y")
+        self.news_text.pack(side="left", fill="both", expand=True)
         self.news_text.configure(state="disabled")
         bar = ttk.Frame(bottom)
         bar.pack(fill="x", pady=(8, 0))
@@ -983,8 +1137,19 @@ class App(tk.Tk):
         widgets.Button(bar, text="Mark all read", command=self.mark_all_read).pack(
             side="left", padx=5
         )
-        pane.add(bottom, weight=2)
+        pane.add(bottom, weight=3)
+        self.news_pane = pane
+        self.news_pane_set = False
+        pane.bind("<Configure>", self.place_news_divider)
         self.news_by_row = {}
+        self.news_photos = []
+
+    def place_news_divider(self, event=None):
+        """Once, give the post (and its pictures) the larger part of the tab."""
+        height = self.news_pane.winfo_height()
+        if not self.news_pane_set and height > 300:
+            self.news_pane_set = True
+            self.news_pane.sashpos(0, int(height * 0.38))
 
     def refresh_announcements(self):
         for row in self.news_tree.get_children():
@@ -1038,7 +1203,10 @@ class App(tk.Tk):
         header = f"{item['title']}\n{item['course']}  ·  {item.get('author', '')}\n\n"
         self.news_text.configure(state="normal")
         self.news_text.delete("1.0", "end")
-        self.news_text.insert("1.0", header + (item.get("text") or "(no text)"))
+        self.news_text.insert(
+            "1.0", header + (item.get("text") or ("" if item.get("images") else "(no text)"))
+        )
+        self.show_announcement_images(item)
         self.news_text.configure(state="disabled")
         if not item.get("read"):
             sync.mark_read([item["source"]])
@@ -1050,6 +1218,35 @@ class App(tk.Tk):
             self.notebook.tab(
                 self.news_tab, text=f"Announcements ({unread})" if unread else "Announcements"
             )
+
+    def show_announcement_images(self, item):
+        """Put the pictures of the post under its text. A picture that cannot be shown is a link."""
+        text = self.news_text
+        self.news_photos = []  # Tk shows a picture only while something here keeps it
+        files = {f["url"]: f["path"] for f in item.get("image_files", [])}
+        width = max(200, text.winfo_width() - 40)
+        for number, url in enumerate(item.get("images", []), 1):
+            text.insert("end", "\n\n")
+            path = files.get(url)
+            photo = pictures.load_photo(path, width, master=self) if path else None
+            if photo is not None:
+                self.news_photos.append(photo)
+                text.image_create("end", image=photo)
+                tag = f"img{number}"
+                text.tag_add(tag, "end-2c", "end-1c")
+                text.tag_bind(tag, "<Button-1>", lambda e, p=path: pictures.open_file(p))
+                text.tag_bind(tag, "<Enter>", lambda e: text.configure(cursor="hand2"))
+                text.tag_bind(tag, "<Leave>", lambda e: text.configure(cursor=""))
+            else:
+                label = f"Picture {number} (click to open)"
+                start = text.index("end-1c")
+                text.insert("end", label)
+                tag = f"link{number}"
+                text.tag_add(tag, start, "end-1c")
+                text.tag_configure(tag, foreground=theme.palette()["accent"], underline=True)
+                text.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
+                text.tag_bind(tag, "<Enter>", lambda e: text.configure(cursor="hand2"))
+                text.tag_bind(tag, "<Leave>", lambda e: text.configure(cursor=""))
 
     def open_announcement(self, event=None):
         item = self.selected_announcement()
@@ -1075,6 +1272,22 @@ class App(tk.Tk):
             return None
         return int(self.exam_tree.item(selection[0], "values")[0])
 
+    def study_selected_exam(self):
+        """Open AI Study with the exam's subject, and the lectures of the selected day (or of the
+        whole exam when no day is selected) already picked."""
+        selection = self.exam_tree.selection()
+        if not selection:
+            messagebox.showinfo("No exam selected", "Select an exam first.")
+            return
+        exam_id = int(self.exam_tree.item(selection[0], "values")[0])
+        exam = next(e for e in exams.list_exams() if e["id"] == exam_id)
+        lectures = exam.get("lectures")
+        day = self.plan_tree.selection()
+        if day and day[0] in self.plan_days:  # a day of the plan is selected: just its lectures
+            lectures = self.plan_days[day[0]]
+        self.notebook.select(self.ai_tab)
+        self.ai_tab.choose_subject(exam["subject"], lectures)
+
     def delete_selected_exam(self):
         exam_id = self.selected_exam_id()
         if exam_id is None:
@@ -1095,7 +1308,7 @@ class App(tk.Tk):
             self.exam_tree.insert(
                 "",
                 "end",
-                values=(exam["id"], exam["date"], left, exam["subject"], len(exam["topics"])),
+                values=(exam["id"], exam["date"], left, exam["subject"], len(exams.plan_items(exam))),
                 tags=tags,
             )
         if self.exam_tree.get_children():
@@ -1105,10 +1318,10 @@ class App(tk.Tk):
         self.show_plan()
 
     def set_plan_text(self, text):
-        self.plan_text.configure(state="normal")
-        self.plan_text.delete("1.0", "end")
-        self.plan_text.insert("1.0", text)
-        self.plan_text.configure(state="disabled")
+        """Show a message instead of a plan."""
+        self.plan_tree.delete(*self.plan_tree.get_children())
+        self.plan_days = {}
+        self.plan_tree.insert("", "end", iid="message", values=("", text))
 
     def show_plan(self, event=None):
         exam_id = self.selected_exam_id()
@@ -1118,16 +1331,24 @@ class App(tk.Tk):
         for exam in exams.list_exams():
             if exam["id"] == exam_id:
                 exam_date = date.fromisoformat(exam["date"])
-                plan = exams.make_plan(exam["topics"], exam_date)
+                plan = exams.make_plan(exams.plan_entries(exam), exam_date)
                 if not plan:
                     self.set_plan_text("No plan: the exam is today or has passed.")
                     return
-                lines = [
-                    f"{day.strftime('%a %d %b')}:  {', '.join(day_topics)}"
-                    for day, day_topics in plan
-                ]
-                lines.append(f"{exam_date.strftime('%a %d %b')}:  EXAM")
-                self.set_plan_text("\n".join(lines))
+                self.plan_tree.delete(*self.plan_tree.get_children())
+                self.plan_days = {}
+                for number, (day, entries) in enumerate(plan):
+                    row = f"day{number}"
+                    self.plan_days[row] = [e["path"] for e in entries if e["path"]]
+                    self.plan_tree.insert(
+                        "",
+                        "end",
+                        iid=row,
+                        values=(day.strftime("%a %d %b"), ", ".join(e["label"] for e in entries)),
+                    )
+                self.plan_tree.insert(
+                    "", "end", iid="exam", values=(exam_date.strftime("%a %d %b"), "EXAM")
+                )
                 return
 
 

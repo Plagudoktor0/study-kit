@@ -12,7 +12,37 @@ from pathlib import Path
 
 from studykit import pdf_tools, storage
 
-LANGUAGES = {"en": "English", "ko": "Korean", "ru": "Russian"}
+# What the user can download. The models are per script, not per language: one model reads
+# every language written in that script.
+LANGUAGES = {
+    "en": "English",
+    "ko": "Korean",
+    "ru": "Russian, Ukrainian, Belarusian",
+    "cyrillic": "Other Cyrillic (Kazakh, Bulgarian, Serbian...)",
+    "latin": "Latin script (Spanish, French, German, Turkish...)",
+    "zh": "Chinese and Japanese",
+    "ar": "Arabic",
+    "hi": "Hindi (Devanagari)",
+    "th": "Thai",
+    "el": "Greek",
+    "ta": "Tamil",
+    "te": "Telugu",
+}
+# language -> name of the model in RapidOCR's LangRec (English uses the model it ships with)
+_MODEL_NAMES = {
+    "ko": "KOREAN",
+    "ru": "ESLAV",
+    "cyrillic": "CYRILLIC",
+    "latin": "LATIN",
+    "zh": "CH",
+    "ar": "ARABIC",
+    "hi": "DEVANAGARI",
+    "th": "TH",
+    "el": "EL",
+    "ta": "TA",
+    "te": "TE",
+}
+DEFAULT_LANGUAGE = "ko"
 MIN_TEXT_CHARS = 20  # a page with fewer typed characters than this is treated as a picture
 RENDER_SCALE = 2.5  # 72 dpi x 2.5 = 180 dpi: sharp enough to read, fast enough to wait for
 
@@ -65,7 +95,7 @@ def _engine(lang: str):
     if lang != "en":  # English uses the default models that RapidOCR ships with
         params.update(
             {
-                "Rec.lang_type": LangRec.KOREAN if lang == "ko" else LangRec.ESLAV,
+                "Rec.lang_type": getattr(LangRec, _MODEL_NAMES[lang]),
                 "Rec.ocr_version": OCRVersion.PPOCRV5,
                 "Rec.model_type": ModelType.MOBILE,
             }
@@ -80,6 +110,52 @@ def _engine(lang: str):
         ) from None
     _engines[lang] = engine
     return engine
+
+
+# ---------- Which languages are downloaded, and which one lectures use ----------
+
+
+def _ready_languages() -> list:
+    return list(storage.load()["settings"].get("ocr_ready") or [])
+
+
+def _mark_ready(lang: str) -> None:
+    ready = _ready_languages()
+    if lang not in ready:
+        data = storage.load()
+        data["settings"]["ocr_ready"] = ready + [lang]
+        storage.save(data)
+
+
+def is_ready(lang: str) -> bool:
+    """Has this language been downloaded and loaded successfully on this computer?"""
+    return lang == "en" or lang in _ready_languages()
+
+
+def get_language() -> str:
+    """The language lectures are read in when AI Study has to use OCR."""
+    value = storage.load()["settings"].get("ocr_language", DEFAULT_LANGUAGE)
+    return value if value in LANGUAGES else DEFAULT_LANGUAGE
+
+
+def set_language(lang: str) -> None:
+    if lang not in LANGUAGES:
+        raise OcrError(f"Unknown language '{lang}'.")
+    data = storage.load()
+    data["settings"]["ocr_language"] = lang
+    storage.save(data)
+
+
+def download(lang: str) -> None:
+    """Fetch the model of one language (needs the internet the first time).
+
+    RapidOCR only downloads a model when it first reads a picture, so a small blank picture is
+    read here to make it happen. The language is marked as ready only if that worked.
+    """
+    import numpy
+
+    _read(_engine(lang), numpy.full((64, 256, 3), 255, dtype=numpy.uint8), lang)
+    _mark_ready(lang)
 
 
 def _open_document(path):
@@ -103,9 +179,20 @@ def recognize(image, lang: str) -> str:
     """Read the text in one picture. Lines come back top to bottom."""
     import numpy
 
-    result = _engine(lang)(numpy.array(image.convert("RGB")))
+    result = _read(_engine(lang), numpy.array(image.convert("RGB")), lang)
     lines = result.txts or ()
     return "\n".join(line.strip() for line in lines if line and line.strip())
+
+
+def _read(engine, array, lang: str):
+    """Run the engine; a failed model download becomes a readable error."""
+    try:
+        return engine(array)
+    except Exception as error:
+        raise OcrError(
+            f"Could not load the {LANGUAGES[lang]} OCR model. The first use needs an internet "
+            f"connection to download it. ({type(error).__name__})"
+        ) from None
 
 
 def extract_text_ocr(

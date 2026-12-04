@@ -10,7 +10,7 @@ import webbrowser
 from datetime import datetime
 from tkinter import messagebox, ttk
 
-from studykit import moodle, notifier, reminders, sync, theme, widgets
+from studykit import ical, moodle, notifier, probe, reminders, sync, theme, widgets
 
 BROWSER_LOGIN = moodle.browser_login_supported()  # Windows .exe and macOS .app
 WAIT_SECONDS = 300
@@ -225,6 +225,93 @@ class SchoolDialog(tk.Toplevel):
         self.destroy()
 
 
+def merged(result: dict, extra: dict) -> dict:
+    """Add the counts from calendar links to the result of a school sync."""
+    for key in ("added", "updated", "completed"):
+        result["deadlines"][key] += extra["deadlines"].get(key, 0)
+    result["problems"] = list(result["problems"]) + extra["problems"]
+    return result
+
+
+class CalendarDialog(tk.Toplevel):
+    """Calendar links (iCal) and a check of what a school site supports. Works with any school."""
+
+    def __init__(self, parent, on_changed):
+        super().__init__(parent)
+        self.on_changed = on_changed
+        self.title("Calendar links")
+        self.transient(parent)
+        self.geometry(f"+{parent.winfo_x() + 40}+{parent.winfo_y() + 40}")
+        pad = {"padx": 12, "pady": 4}
+        ttk.Label(self, text="Calendar links", style="Heading.TLabel").pack(anchor="w", padx=12, pady=(12, 2))
+        ttk.Label(
+            self,
+            text="Works with any school system that has a calendar link (Moodle: Calendar >\n"
+            "Import or export calendars > Export > Get calendar URL). No password needed.",
+            justify="left",
+        ).pack(anchor="w", **pad)
+        self.list = tk.Listbox(self, height=4, width=60, exportselection=False)
+        self.list.pack(fill="x", **pad)
+        row = ttk.Frame(self)
+        row.pack(fill="x", **pad)
+        self.link = tk.StringVar()
+        ttk.Entry(row, textvariable=self.link, width=44).pack(side="left")
+        widgets.Button(row, text="Add", command=self.add).pack(side="left", padx=6)
+        widgets.Button(row, text="Remove selected", command=self.remove).pack(side="left")
+        ttk.Separator(self).pack(fill="x", padx=12, pady=6)
+        ttk.Label(self, text="Not sure what your school supports? Paste its address:").pack(anchor="w", **pad)
+        row2 = ttk.Frame(self)
+        row2.pack(fill="x", **pad)
+        self.site = tk.StringVar()
+        ttk.Entry(row2, textvariable=self.site, width=44).pack(side="left")
+        self.check_button = widgets.Button(row2, text="Check this school", command=self.check)
+        self.check_button.pack(side="left", padx=6)
+        self.report = ttk.Label(self, text="", justify="left", wraplength=520)
+        self.report.pack(anchor="w", **pad)
+        self.status = ttk.Label(self, text="")
+        self.status.pack(anchor="w", padx=12, pady=(0, 10))
+        self.feeds = []
+        self.reload()
+
+    def reload(self):
+        self.feeds = ical.load_feeds()
+        self.list.delete(0, "end")
+        for feed in self.feeds:
+            self.list.insert("end", ical.describe(feed))  # never show the secret key
+
+    def add(self):
+        try:
+            ical.add_feed(self.link.get())
+        except ical.FeedError as error:
+            self.status.configure(text=str(error))
+            return
+        self.link.set("")
+        self.reload()
+        self.status.configure(text="Added. Reading the calendar...")
+        self.on_changed()
+
+    def remove(self):
+        picked = self.list.curselection()
+        if picked:
+            try:
+                ical.remove_feed(self.feeds[picked[0]])
+            except ical.FeedError as error:
+                self.status.configure(text=str(error))
+            self.reload()
+
+    def check(self):
+        self.check_button.configure(state="disabled")
+        self.report.configure(text="Checking...")
+        run_in_background(self, lambda: probe.probe(self.site.get()), self.checked)
+
+    def checked(self, report, error):
+        self.check_button.configure(state="normal")
+        if error:
+            self.report.configure(text=str(error))
+            return
+        self.report.configure(text="\n".join(report["advice"]))
+
+
 class AutoSync:
     """Sync at start, then every `interval` minutes, without freezing the window.
 
@@ -237,7 +324,7 @@ class AutoSync:
         self.on_changed = on_changed
         self.interval = interval
         self.running = False
-        if saved_login() is None:
+        if saved_login() is None and not ical.load_feeds():
             on_status("School: not connected (File > School account)")
         window.after(3000, self.tick)
 
@@ -250,18 +337,31 @@ class AutoSync:
         if self.running:
             return
         saved = saved_login()
-        if saved is None:
+        feeds = ical.load_feeds()
+        if saved is None and not feeds:
             if not quiet:
                 self.on_status("School: not connected (File > School account)")
             return
         self.running = True
         self.progress = {"text": "Syncing", "done": 0, "total": 0}
-        client = moodle.Client(saved["token"], saved["site"], private=saved.get("private", ""))
+        client = (
+            moodle.Client(saved["token"], saved["site"], private=saved.get("private", ""))
+            if saved
+            else None
+        )
 
         def progress(text, done, total):  # runs in the background thread: only store it
             self.progress = {"text": text, "done": done, "total": total}
 
-        run_in_background(self.window, lambda: sync.run(client, progress=progress), self.finished)
+        def work():
+            result = sync.run(client, progress=progress) if client else None
+            if feeds:
+                progress("Reading calendar links", 0, 0)
+                extra = sync.run_feeds(feeds=feeds)
+                result = extra if result is None else merged(result, extra)
+            return result
+
+        run_in_background(self.window, work, self.finished)
         self.show_progress()
 
     def show_progress(self):

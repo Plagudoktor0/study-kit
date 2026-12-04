@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from pathlib import Path
 
 from studykit import storage
 
@@ -9,7 +10,10 @@ def parse_topics(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def add_exam(subject: str, exam_date: date, topics: list[str]) -> dict:
+def add_exam(
+    subject: str, exam_date: date, topics: list[str], lectures: list[str] | None = None
+) -> dict:
+    """`lectures` are paths of downloaded lecture files chosen for this exam."""
     data = storage.load()
     items = data["exams"]
     new_id = max((e["id"] for e in items), default=0) + 1
@@ -18,10 +22,26 @@ def add_exam(subject: str, exam_date: date, topics: list[str]) -> dict:
         "subject": subject,
         "date": exam_date.isoformat(),
         "topics": topics,
+        "lectures": list(lectures or []),
     }
     items.append(item)
     storage.save(data)
     return item
+
+
+def plan_items(exam: dict) -> list[str]:
+    """What there is to study: the typed topics, then the chosen lecture files."""
+    return list(exam.get("topics", [])) + [Path(p).name for p in exam.get("lectures", [])]
+
+
+def plan_entries(exam: dict) -> list[dict]:
+    """Like plan_items, but each entry also knows its lecture file: {'label', 'path'}.
+
+    Typed topics have no file (path is None).
+    """
+    topics = [{"label": t, "path": None} for t in exam.get("topics", [])]
+    lectures = [{"label": Path(p).name, "path": p} for p in exam.get("lectures", [])]
+    return topics + lectures
 
 
 def list_exams() -> list[dict]:

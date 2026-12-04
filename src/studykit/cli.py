@@ -10,8 +10,10 @@ from studykit import (
     backup,
     deadlines,
     exams,
+    ical,
     ics,
     moodle,
+    probe,
     ocr,
     pdf_tools,
     sync,
@@ -237,7 +239,7 @@ def exam_list():
     today = date.today()
     for e in items:
         left, _ = timeleft.exam_label(timeleft.days_until(e["date"], today))
-        table.add_row(str(e["id"]), e["date"], left, e["subject"], str(len(e["topics"])))
+        table.add_row(str(e["id"]), e["date"], left, e["subject"], str(len(exams.plan_items(e))))
     console.print(table)
 
 
@@ -246,7 +248,7 @@ def exam_plan(exam_id: int = typer.Argument(..., help="ID from 'studykit exam li
     """Print the day-by-day study plan for one exam."""
     exam = find_exam(exam_id)
     exam_date = date.fromisoformat(exam["date"])
-    plan = exams.make_plan(exam["topics"], exam_date)
+    plan = exams.make_plan(exams.plan_items(exam), exam_date)
     if not plan:
         fail("No plan: the exam is today or has passed.")
     console.print(f"[bold]{exam['subject']}[/bold]")
@@ -314,7 +316,7 @@ def pdf_text(
     source: Path = typer.Argument(..., help="PDF to read"),
     output: Path = typer.Option(None, "--output", "-o", help="Default: <name>.txt"),
     use_ocr: bool = typer.Option(False, "--ocr", help="Also read text inside pictures (slow)"),
-    lang: str = typer.Option("en", "--lang", "-l", help="OCR language: en, ko or ru"),
+    lang: str = typer.Option("en", "--lang", "-l", help="OCR language: " + ", ".join(ocr.LANGUAGES)),
     all_pages: bool = typer.Option(
         False, "--all-pages", help="With --ocr: read every page as a picture"
     ),
@@ -426,6 +428,45 @@ def school_logout():
     except moodle.MoodleError as error:
         fail(str(error))
     console.print("[green]Logged out.[/green]")
+
+
+@school_app.command("probe")
+def school_probe(address: str = typer.Argument(..., help="The school's e-learning address")):
+    """Check how a school's site can be connected. Needs no login."""
+    try:
+        with console.status("Checking the site..."):
+            report = probe.probe(address)
+    except moodle.MoodleError as error:
+        fail(str(error))
+    console.print(probe.explain(report), markup=False)
+
+
+@school_app.command("calendar")
+def school_calendar(
+    link: str = typer.Argument(None, help="A calendar (.ics / webcal) link to add"),
+    remove: bool = typer.Option(False, "--remove", help="Remove the link instead of adding it"),
+):
+    """Add, remove or list calendar links, and read deadlines from them."""
+    try:
+        if link and remove:
+            ical.remove_feed(ical.clean_link(link))
+        elif link:
+            ical.add_feed(link)
+        feeds = ical.load_feeds()
+        if not feeds:
+            console.print("No calendar links yet. Add one: studykit school calendar <link>")
+            return
+        for feed in feeds:
+            console.print(f"- {ical.describe(feed)}", markup=False)
+        if link and not remove:
+            with console.status("Reading the calendar..."):
+                result = sync.run_feeds()
+            d = result["deadlines"]
+            console.print(f"{d['added']} new, {d['updated']} updated deadlines.")
+            for p in result["problems"]:
+                console.print(f"[yellow]{p}[/yellow]")
+    except ical.FeedError as error:
+        fail(str(error))
 
 
 @school_app.command("check")
